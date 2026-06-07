@@ -6,6 +6,12 @@ import { log } from './logger.js';
 
 export type ItemStatus = 'seen' | 'filtered' | 'judged_out' | 'ungrounded' | 'sent' | 'capped';
 
+export interface FeedState {
+  etag: string | null;
+  lastModified: string | null;
+  consecutiveFailures: number;
+}
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -33,6 +39,14 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS idx_items_first_seen ON items(first_seen);
       CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
+
+      CREATE TABLE IF NOT EXISTS feed_state (
+        source_id            TEXT PRIMARY KEY,
+        etag                 TEXT,
+        last_modified        TEXT,
+        last_polled          INTEGER,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0
+      );
 
       CREATE TABLE IF NOT EXISTS runs (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -83,6 +97,32 @@ export class Store {
         params.status,
         params.significance ?? null,
       );
+  }
+
+  getFeedState(sourceId: string): FeedState {
+    const row = this.db
+      .prepare('SELECT etag, last_modified, consecutive_failures FROM feed_state WHERE source_id = ?')
+      .get(sourceId) as { etag: string | null; last_modified: string | null; consecutive_failures: number } | undefined;
+    if (!row) return { etag: null, lastModified: null, consecutiveFailures: 0 };
+    return {
+      etag: row.etag,
+      lastModified: row.last_modified,
+      consecutiveFailures: row.consecutive_failures,
+    };
+  }
+
+  saveFeedState(sourceId: string, state: FeedState): void {
+    this.db
+      .prepare(
+        `INSERT INTO feed_state (source_id, etag, last_modified, last_polled, consecutive_failures)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(source_id) DO UPDATE SET
+           etag = excluded.etag,
+           last_modified = excluded.last_modified,
+           last_polled = excluded.last_polled,
+           consecutive_failures = excluded.consecutive_failures`,
+      )
+      .run(sourceId, state.etag, state.lastModified, Date.now(), state.consecutiveFailures);
   }
 
   recordRun(startedAt: number, finishedAt: number, stats: unknown): void {

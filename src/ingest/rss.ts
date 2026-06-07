@@ -1,5 +1,6 @@
 import { XMLParser } from 'fast-xml-parser';
 import type { FeedSource, RawItem } from '../types.js';
+import type { Store, FeedState } from '../store.js';
 import { config } from '../config.js';
 import { log, describeError } from '../logger.js';
 import { stripHtml, normaliseTitle } from './normalize.js';
@@ -19,6 +20,7 @@ const parser = new XMLParser({
 export interface FeedResult {
   source: FeedSource;
   items: RawItem[];
+  notModified: boolean;
   error?: string;
 }
 
@@ -154,34 +156,63 @@ export function parseFeed(xml: string, source: FeedSource): RawItem[] {
   return items;
 }
 
-export async function fetchFeed(source: FeedSource): Promise<FeedResult> {
+async function attemptFetch(
+  source: FeedSource,
+  state: FeedState,
+): Promise<{ items: RawItem[]; notModified: boolean; etag: string | null; lastModified: string | null }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.ingest.feedTimeoutMs);
 
-  try {
-    const response = await fetch(source.url, {
-      headers: {
-        'user-agent': config.ingest.userAgent,
-        accept: 'application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5',
-      },
-      signal: controller.signal,
-      redirect: 'follow',
-    });
+  const headers: Record<string, string> = {
+    'user-agent': config.ingest.userAgent,
+    accept: 'application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5',
+    'accept-encoding': 'gzip, deflate, br',
+  };
+  if (state.etag) headers['if-none-match'] = state.etag;
+  if (state.lastModified) headers['if-modified-since'] = state.lastModified;
 
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  try {
+    const response = await fetch(source.url, { headers, signal: controller.signal, redirect: 'follow' });
+
+    if (response.status === 304) {
+      return { items: [], notModified: true, etag: state.etag, lastModified: state.lastModified };
+    }
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
 
     const body = await response.text();
-    return { source, items: parseFeed(body, source) };
-  } catch (error) {
-    const message = describeError(error);
-    log.warn('feed fetch failed', { source: source.id, error: message });
-    return { source, items: [], error: message };
+    return {
+      items: parseFeed(body, source),
+      notModified: false,
+      etag: response.headers.get('etag'),
+      lastModified: response.headers.get('last-modified'),
+    };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function fetchAllFeeds(sources: FeedSource[]): Promise<FeedResult[]> {
+export async function fetchFeed(source: FeedSource, store: Store): Promise<FeedResult> {
+  const state = store.getFeedState(source.id);
+  try {
+    const outcome = await attemptFetch(source, state);
+    store.saveFeedState(source.id, {
+      etag: outcome.etag,
+      lastModified: outcome.lastModified,
+      consecutiveFailures: 0,
+    });
+    return { source, items: outcome.items, notModified: outcome.notModified };
+  } catch (error) {
+    const message = describeError(error);
+    store.saveFeedState(source.id, { ...state, consecutiveFailures: state.consecutiveFailures + 1 });
+    log.warn('feed fetch failed', { source: source.id, error: message });
+    return { source, items: [], notModified: false, error: message };
+  }
+}
+
+export async function fetchAllFeeds(sources: FeedSource[], store: Store): Promise<FeedResult[]> {
   const queue = [...sources];
   const results: FeedResult[] = [];
 
@@ -189,10 +220,11 @@ export async function fetchAllFeeds(sources: FeedSource[]): Promise<FeedResult[]
     for (;;) {
       const source = queue.shift();
       if (!source) return;
-      results.push(await fetchFeed(source));
+      results.push(await fetchFeed(source, store));
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(config.ingest.feedConcurrency, sources.length) }, worker));
+  const workers = Array.from({ length: Math.min(config.ingest.feedConcurrency, sources.length) }, worker);
+  await Promise.all(workers);
   return results;
 }
