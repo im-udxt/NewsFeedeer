@@ -1,6 +1,6 @@
 {
   "name": "newsfeedeer",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": false,
   "description": "Autonomous tech news engine that sends summarised WhatsApp briefings.",
   "license": "MIT",
@@ -13,7 +13,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "fast-xml-parser": "^5.11.0"
+    "@mozilla/readability": "^0.6.0",
+    "fast-xml-parser": "^5.11.0",
+    "linkedom": "^0.18.5"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
