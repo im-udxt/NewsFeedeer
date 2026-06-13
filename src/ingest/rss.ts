@@ -156,6 +156,20 @@ export function parseFeed(xml: string, source: FeedSource): RawItem[] {
   return items;
 }
 
+function isRetryable(error: unknown, status?: number): boolean {
+  if (status !== undefined) return status === 429 || status >= 500;
+  const message = describeError(error).toLowerCase();
+  return (
+    message.includes('timeout') ||
+    message.includes('aborted') ||
+    message.includes('fetch failed') ||
+    message.includes('socket') ||
+    message.includes('econnreset') ||
+    message.includes('enotfound') ||
+    message.includes('eai_again')
+  );
+}
+
 async function attemptFetch(
   source: FeedSource,
   state: FeedState,
@@ -179,7 +193,9 @@ async function attemptFetch(
     }
 
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      const error = new Error(`HTTP ${response.status}`);
+      if (isRetryable(error, response.status)) throw error;
+      throw Object.assign(error, { permanent: true });
     }
 
     const body = await response.text();
@@ -196,20 +212,31 @@ async function attemptFetch(
 
 export async function fetchFeed(source: FeedSource, store: Store): Promise<FeedResult> {
   const state = store.getFeedState(source.id);
-  try {
-    const outcome = await attemptFetch(source, state);
-    store.saveFeedState(source.id, {
-      etag: outcome.etag,
-      lastModified: outcome.lastModified,
-      consecutiveFailures: 0,
-    });
-    return { source, items: outcome.items, notModified: outcome.notModified };
-  } catch (error) {
-    const message = describeError(error);
-    store.saveFeedState(source.id, { ...state, consecutiveFailures: state.consecutiveFailures + 1 });
-    log.warn('feed fetch failed', { source: source.id, error: message });
-    return { source, items: [], notModified: false, error: message };
+  const maxAttempts = 2;
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const outcome = await attemptFetch(source, state);
+      store.saveFeedState(source.id, {
+        etag: outcome.etag,
+        lastModified: outcome.lastModified,
+        consecutiveFailures: 0,
+      });
+      return { source, items: outcome.items, notModified: outcome.notModified };
+    } catch (error) {
+      lastError = error;
+      const permanent = (error as { permanent?: boolean }).permanent === true;
+      if (permanent || attempt === maxAttempts || !isRetryable(error)) break;
+      log.debug('retrying feed', { source: source.id, attempt });
+      await new Promise((resolve) => setTimeout(resolve, 1_500 * attempt));
+    }
   }
+
+  const message = describeError(lastError);
+  store.saveFeedState(source.id, { ...state, consecutiveFailures: state.consecutiveFailures + 1 });
+  log.warn('feed fetch failed', { source: source.id, error: message, failures: state.consecutiveFailures + 1 });
+  return { source, items: [], notModified: false, error: message };
 }
 
 export async function fetchAllFeeds(sources: FeedSource[], store: Store): Promise<FeedResult[]> {
