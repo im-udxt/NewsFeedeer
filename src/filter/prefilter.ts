@@ -1,0 +1,95 @@
+import type { RawItem, ScoredItem } from '../types.js';
+import { canonicalUrl, dedupKey, titleTokens } from '../ingest/normalize.js';
+
+interface Pattern {
+  test: RegExp;
+  weight: number;
+  label: string;
+}
+
+const SIGNAL_PATTERNS: Pattern[] = [
+  { test: /\b(launch(es|ed|ing)?|unveil(s|ed)?|announce(s|d)?|introduc(es|ing|ed)|debut(s|ed)?)\b/i, weight: 1.1, label: 'launch' },
+  { test: /\b(release(s|d)?|ships?|shipping|general availability|now available|rolls? out)\b/i, weight: 0.9, label: 'release' },
+  { test: /\b(open[- ]?sourc(e|es|ed|ing)|open[- ]?weights?|apache 2|mit licen[cs]e)\b/i, weight: 1.3, label: 'open-source' },
+  { test: /\b(breakthrough|state[- ]of[- ]the[- ]art|sota|outperforms?|beats?|record|first[- ]ever|milestone)\b/i, weight: 1.1, label: 'breakthrough' },
+  { test: /\b(acqui(re|res|red|sition)|merger|buys?|takeover)\b/i, weight: 1.0, label: 'mna' },
+  { test: /\b(raises?|funding|series [a-f]\b|valuation|ipo|billion|bn\b)\b/i, weight: 0.7, label: 'funding' },
+  { test: /\b(cve-\d{4}-\d+|zero[- ]day|0[- ]day|actively exploited|critical vulnerabilit|rce\b|supply[- ]chain attack)\b/i, weight: 1.4, label: 'critical-security' },
+  { test: /\b(breach|ransomware|data leak|compromis(e|ed)|backdoor|malware campaign)\b/i, weight: 0.8, label: 'security' },
+  { test: /\b(gpu|tpu|npu|accelerator|hbm\d?|nvlink|wafer|fab|foundry|nanometer|\d+\s?nm\b|tsmc|asml)\b/i, weight: 0.9, label: 'silicon' },
+  { test: /\b(blackwell|rubin|hopper|grace|vera|instinct|mi\d{3}|xeon|epyc|snapdragon|m\d chip)\b/i, weight: 1.0, label: 'chip-family' },
+  { test: /\b(benchmark|evaluation|ablation|dataset|reproduc(e|ible)|peer[- ]review(ed)?|published in (nature|science))\b/i, weight: 0.8, label: 'rigour' },
+  { test: /\b(model|llm|transformer|diffusion|agent(ic)?|reasoning|inference|training run|fine[- ]tun(e|ing)|context window)\b/i, weight: 0.6, label: 'ai-core' },
+  { test: /\b(regulat(e|ion|or|ory)|antitrust|lawsuit|court|ruling|ban(s|ned)?|export controls?|sanction)\b/i, weight: 0.7, label: 'policy' },
+  { test: /\b(deprecat(e|ed|ion)|end[- ]of[- ]life|breaking change|major version|v?\d+\.0\b)\b/i, weight: 0.6, label: 'versioning' },
+];
+
+const MAJOR_ENTITIES =
+  /\b(nvidia|openai|anthropic|google|deepmind|meta|microsoft|apple|amazon|aws|tesla|spacex|intel|amd|arm|qualcomm|tsmc|samsung|mistral|cohere|hugging ?face|xai|ibm|oracle|cloudflare|github|linux|kernel|rust|python|kubernetes|docker)\b/i;
+
+function recencyBonus(publishedAt: number): number {
+  const ageHours = (Date.now() - publishedAt) / 3_600_000;
+  if (ageHours <= 6) return 1.0;
+  if (ageHours <= 12) return 0.7;
+  if (ageHours <= 24) return 0.4;
+  if (ageHours <= 48) return 0.1;
+  return 0;
+}
+
+export function scoreItem(item: RawItem): ScoredItem {
+  const haystack = `${item.title}\n${item.summary.slice(0, 600)}`;
+  const reasons: string[] = [];
+
+  let score = item.sourceWeight;
+  reasons.push(`source:${item.sourceWeight.toFixed(2)}`);
+
+  const seenSignals = new Set<string>();
+  for (const pattern of SIGNAL_PATTERNS) {
+    if (seenSignals.has(pattern.label)) continue;
+    if (pattern.test.test(haystack)) {
+      score += pattern.weight;
+      seenSignals.add(pattern.label);
+      reasons.push(`+${pattern.label}`);
+    }
+  }
+
+  if (MAJOR_ENTITIES.test(haystack)) {
+    score += 0.6;
+    reasons.push('+major-entity');
+  }
+
+  const bonus = recencyBonus(item.publishedAt);
+  if (bonus > 0) {
+    score += bonus;
+    reasons.push(`+recency:${bonus.toFixed(1)}`);
+  }
+
+  if (item.title.length < 25) {
+    score -= 0.8;
+    reasons.push('short-title');
+  }
+
+  if (item.sourceKind === 'research') {
+    score += 0.3;
+    reasons.push('+research');
+  }
+
+  const canonical = canonicalUrl(item.link);
+
+  return {
+    ...item,
+    canonicalUrl: canonical,
+    dedupKey: dedupKey(canonical, item.title),
+    titleTokens: titleTokens(item.title),
+    prefilterScore: Number(score.toFixed(3)),
+    prefilterReasons: reasons,
+  };
+}
+
+export function prefilter(items: RawItem[], minScore: number, limit: number): ScoredItem[] {
+  return items
+    .map(scoreItem)
+    .filter((item) => item.prefilterScore >= minScore)
+    .sort((a, b) => b.prefilterScore - a.prefilterScore)
+    .slice(0, limit);
+}
