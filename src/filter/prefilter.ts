@@ -24,6 +24,21 @@ const SIGNAL_PATTERNS: Pattern[] = [
   { test: /\b(deprecat(e|ed|ion)|end[- ]of[- ]life|breaking change|major version|v?\d+\.0\b)\b/i, weight: 0.6, label: 'versioning' },
 ];
 
+const NOISE_PATTERNS: Pattern[] = [
+  { test: /\b(deal|deals|discount|coupon|sale|save \$?\d+|% off|price drop|cheapest|bargain)\b/i, weight: -4.0, label: 'deals' },
+  { test: /\b(best \d+|top \d+|\d+ best|\d+ things|\d+ tips|\d+ ways|listicle|roundup|round[- ]up)\b/i, weight: -3.0, label: 'listicle' },
+  { test: /\b(prime day|black friday|cyber monday|gift guide|holiday guide)\b/i, weight: -5.0, label: 'shopping' },
+  { test: /\b(sponsored|advertorial|partner content|promoted|giveaway|sweepstakes)\b/i, weight: -5.0, label: 'sponsored' },
+  { test: /\b(how to watch|live ?blog|live updates|what to expect|everything we know|rumou?r|leak(s|ed)?|allegedly)\b/i, weight: -2.0, label: 'speculation' },
+  { test: /\b(opinion|editorial|column|i tried|i spent|my experience|why i|hands[- ]on impressions)\b/i, weight: -1.8, label: 'opinion' },
+  { test: /\b(horoscope|celebrity|dating|weight loss|recipe|streaming guide|what to stream|tv show|netflix)\b/i, weight: -4.0, label: 'offtopic' },
+  { test: /\b(wordle|crossword|puzzle answers|quiz)\b/i, weight: -6.0, label: 'games' },
+  { test: /\b(job|hiring|we're hiring|career|internship)\b/i, weight: -3.0, label: 'jobs' },
+  { test: /\b(podcast episode|newsletter signup|subscribe now|webinar)\b/i, weight: -2.5, label: 'promo' },
+  { test: /\b(stock|shares?|nasdaq|nyse|ticker|market cap|earnings call|q[1-4] results)\b/i, weight: -1.2, label: 'markets' },
+  { test: /\b(review:|reviewed:|first look|unboxing)\b/i, weight: -1.5, label: 'review' },
+];
+
 const MAJOR_ENTITIES =
   /\b(nvidia|openai|anthropic|google|deepmind|meta|microsoft|apple|amazon|aws|tesla|spacex|intel|amd|arm|qualcomm|tsmc|samsung|mistral|cohere|hugging ?face|xai|ibm|oracle|cloudflare|github|linux|kernel|rust|python|kubernetes|docker)\b/i;
 
@@ -50,6 +65,13 @@ export function scoreItem(item: RawItem): ScoredItem {
       score += pattern.weight;
       seenSignals.add(pattern.label);
       reasons.push(`+${pattern.label}`);
+    }
+  }
+
+  for (const pattern of NOISE_PATTERNS) {
+    if (pattern.test.test(haystack)) {
+      score += pattern.weight;
+      reasons.push(`${pattern.label}`);
     }
   }
 
