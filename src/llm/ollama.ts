@@ -1,0 +1,153 @@
+import { config } from '../config.js';
+import { log, describeError } from '../logger.js';
+
+export interface GenerateOptions {
+  model: string;
+  prompt: string;
+  system?: string;
+  temperature?: number;
+  maxTokens?: number;
+  keepAlive?: string | number;
+}
+
+interface OllamaResponse {
+  response?: string;
+  done?: boolean;
+  error?: string;
+}
+
+export class OllamaError extends Error {}
+
+export class Ollama {
+
+  async isUp(): Promise<boolean> {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3_000);
+      const response = await fetch(`${config.ollama.baseUrl}/api/version`, { signal: controller.signal });
+      clearTimeout(timer);
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async ensureUp(): Promise<void> {
+    if (await this.isUp()) return;
+
+  async generate(options: GenerateOptions): Promise<string> {
+    await this.ensureUp();
+
+    const body: Record<string, unknown> = {
+      model: options.model,
+      prompt: options.prompt,
+      stream: false,
+      think: false,
+      keep_alive: options.keepAlive ?? '5m',
+      options: {
+        temperature: options.temperature ?? 0,
+        top_p: options.temperature === undefined || options.temperature === 0 ? 1 : 0.9,
+        top_k: 40,
+        seed: 42,
+        num_ctx: config.ollama.numCtx,
+        num_predict: options.maxTokens ?? 1_024,
+        repeat_penalty: 1.05,
+      },
+    };
+    if (options.system) body['system'] = options.system;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.ollama.requestTimeoutMs);
+
+    try {
+      const response = await fetch(`${config.ollama.baseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new OllamaError(`Ollama HTTP ${response.status}: ${detail.slice(0, 300)}`);
+      }
+
+      const payload = (await response.json()) as OllamaResponse;
+      if (payload.error) throw new OllamaError(payload.error);
+      return (payload.response ?? '').trim();
+    } catch (error) {
+      if (error instanceof OllamaError) throw error;
+      throw new OllamaError(describeError(error));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async hasModel(model: string): Promise<boolean> {
+    try {
+      const response = await fetch(`${config.ollama.baseUrl}/api/tags`);
+      if (!response.ok) return false;
+      const payload = (await response.json()) as { models?: Array<{ name?: string }> };
+      const names = (payload.models ?? []).map((entry) => entry.name ?? '');
+      return names.some((name) => name === model || name.split(':')[0] === model.split(':')[0]);
+    } catch {
+      return false;
+    }
+  }
+
+}
+
+export function parseJsonStrict<T>(raw: string): T {
+  let text = raw.trim();
+
+  text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence && fence[1]) text = fence[1].trim();
+
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    /* fall through to bracket scan */
+  }
+
+  const start = text.search(/[[{]/);
+  if (start === -1) throw new OllamaError(`Model returned no JSON: ${raw.slice(0, 200)}`);
+
+  const opening = text[start];
+  const closing = opening === '{' ? '}' : ']';
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (char === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+    if (char === opening) depth += 1;
+    else if (char === closing) {
+      depth -= 1;
+      if (depth === 0) {
+        const candidate = text.slice(start, index + 1);
+        try {
+          return JSON.parse(candidate) as T;
+        } catch (error) {
+          throw new OllamaError(`Malformed JSON from model: ${describeError(error)}`);
+        }
+      }
+    }
+  }
+
+  throw new OllamaError(`Unterminated JSON from model: ${raw.slice(0, 200)}`);
+}
