@@ -5,6 +5,7 @@ export interface GenerateOptions {
   model: string;
   prompt: string;
   system?: string;
+  schema?: Record<string, unknown>;
   temperature?: number;
   maxTokens?: number;
   keepAlive?: string | number;
@@ -19,6 +20,7 @@ interface OllamaResponse {
 export class OllamaError extends Error {}
 
 export class Ollama {
+  private readonly loadedModels = new Set<string>();
 
   async isUp(): Promise<boolean> {
     try {
@@ -55,6 +57,7 @@ export class Ollama {
       },
     };
     if (options.system) body['system'] = options.system;
+    if (options.schema) body['format'] = options.schema;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.ollama.requestTimeoutMs);
@@ -74,6 +77,7 @@ export class Ollama {
 
       const payload = (await response.json()) as OllamaResponse;
       if (payload.error) throw new OllamaError(payload.error);
+      this.loadedModels.add(options.model);
       return (payload.response ?? '').trim();
     } catch (error) {
       if (error instanceof OllamaError) throw error;
@@ -81,6 +85,11 @@ export class Ollama {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async generateJson<T>(options: GenerateOptions & { schema: Record<string, unknown> }): Promise<T> {
+    const raw = await this.generate(options);
+    return parseJsonStrict<T>(raw);
   }
 
   async hasModel(model: string): Promise<boolean> {
@@ -95,6 +104,25 @@ export class Ollama {
     }
   }
 
+  async unloadModels(): Promise<void> {
+    for (const model of this.loadedModels) {
+      try {
+        await fetch(`${config.ollama.baseUrl}/api/generate`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model, keep_alive: 0 }),
+        });
+        log.debug('unloaded model', { model });
+      } catch (error) {
+        log.debug('model unload failed', { model, error: describeError(error) });
+      }
+    }
+    this.loadedModels.clear();
+  }
+
+  async shutdown(): Promise<void> {
+    await this.unloadModels();
+  }
 }
 
 export function parseJsonStrict<T>(raw: string): T {
