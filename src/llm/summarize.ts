@@ -2,6 +2,7 @@ import type { Briefing, JudgedItem, SummarizedItem } from '../types.js';
 import type { Ollama } from './ollama.js';
 import { config } from '../config.js';
 import { log, describeError } from '../logger.js';
+import { checkGrounding } from './grounding.js';
 
 const BRIEFING_SCHEMA = {
   type: 'object',
@@ -79,6 +80,7 @@ function isUsable(briefing: Briefing): boolean {
 }
 
 export async function summarizeItem(ollama: Ollama, item: JudgedItem): Promise<SummarizedItem | null> {
+  const context = `${item.title}\n${item.summary}`;
   let corrections: string[] | undefined;
 
   for (let attempt = 1; attempt <= 1; attempt += 1) {
