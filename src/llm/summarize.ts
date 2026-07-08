@@ -14,6 +14,15 @@ const BRIEFING_SCHEMA = {
   required: ['headline', 'body', 'whyItMatters'],
 } as const;
 
+const VERIFY_SCHEMA = {
+  type: 'object',
+  properties: {
+    unsupportedClaims: { type: 'array', items: { type: 'string' } },
+    verdict: { type: 'string', enum: ['supported', 'partly-supported', 'unsupported'] },
+  },
+  required: ['unsupportedClaims', 'verdict'],
+} as const;
+
 const WRITER_SYSTEM = `You brief one busy engineer on tech news, the way a well-read friend would explain something over a coffee. You are precise and you never invent anything.
 
 Absolute rules:
@@ -24,6 +33,11 @@ Absolute rules:
 - Write plain spoken English. No marketing language, no hype, no bullet points, no headings, no emoji.
 - Punctuate normally. Use commas wherever a reader would naturally pause, especially around appositives and clauses.
 - Do not use em dashes or en dashes. Use commas or full stops instead.`;
+
+interface VerifyResult {
+  unsupportedClaims: string[];
+  verdict: 'supported' | 'partly-supported' | 'unsupported';
+}
 
 function buildPrompt(item: JudgedItem, corrections?: string[]): string {
   const corroboration =
@@ -52,6 +66,38 @@ SOURCE TEXT:
 """
 ${item.bodyText.slice(0, config.ingest.maxBodyChars)}
 """${retryNote}`;
+}
+
+async function verifyWithModel(
+  ollama: Ollama,
+  item: JudgedItem,
+  briefing: Briefing,
+): Promise<VerifyResult> {
+  const prompt = `Check whether the BRIEFING is fully supported by the SOURCE TEXT.
+
+List every specific claim in the briefing that is not stated or directly implied by the source text. Be literal and strict about numbers, names, versions and capabilities. Do not list stylistic issues. If everything is supported, return an empty list.
+
+SOURCE TEXT:
+"""
+${item.bodyText.slice(0, config.ingest.maxBodyChars)}
+"""
+
+BRIEFING:
+"""
+${briefing.headline}
+${briefing.body}
+${briefing.whyItMatters}
+"""`;
+
+  return ollama.generateJson<VerifyResult>({
+    model: config.ollama.writerModel,
+    system:
+      'You are a strict fact checker. You report only claims that are genuinely absent from the source. Paraphrasing, summarising and reordering are fine and must not be reported. Reporting a supported claim is an error.',
+    prompt,
+    schema: VERIFY_SCHEMA as unknown as Record<string, unknown>,
+    temperature: 0,
+    maxTokens: 600,
+  });
 }
 
 function cleanText(text: string): string {
@@ -109,13 +155,26 @@ export async function summarizeItem(ollama: Ollama, item: JudgedItem): Promise<S
     const combined = `${briefing.headline} ${briefing.body} ${briefing.whyItMatters}`;
     const programmatic = checkGrounding(combined, item.bodyText, context);
 
-    const groundingScore = programmatic.score;
+    let semantic: VerifyResult = { unsupportedClaims: [], verdict: 'supported' };
+    try {
+      semantic = await verifyWithModel(ollama, item, briefing);
+    } catch (error) {
+      log.debug('semantic verification failed, relying on programmatic check', {
+        error: describeError(error),
+      });
+    }
+
+    const flagged = Array.isArray(semantic.unsupportedClaims) ? semantic.unsupportedClaims : [];
+
+    const semanticPenalty = Math.min(flagged.length, 4) * 0.12;
+    const groundingScore = Number(Math.max(0, programmatic.score - semanticPenalty).toFixed(3));
 
     log.debug('grounding', {
       attempt,
       programmatic: programmatic.score,
       checked: programmatic.checked,
       unsupported: programmatic.unsupported.slice(0, 4),
+      semanticClaims: flagged.length,
       final: groundingScore,
       title: item.title.slice(0, 55),
     });
