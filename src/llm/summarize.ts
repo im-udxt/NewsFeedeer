@@ -129,7 +129,7 @@ export async function summarizeItem(ollama: Ollama, item: JudgedItem): Promise<S
   const context = `${item.title}\n${item.summary}`;
   let corrections: string[] | undefined;
 
-  for (let attempt = 1; attempt <= 1; attempt += 1) {
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
     let briefing: Briefing;
     try {
       const raw = await ollama.generateJson<Briefing>({
