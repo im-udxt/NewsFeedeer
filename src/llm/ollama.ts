@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import { config } from '../config.js';
 import { log, describeError } from '../logger.js';
 
@@ -20,7 +21,9 @@ interface OllamaResponse {
 export class OllamaError extends Error {}
 
 export class Ollama {
+  private startedByUs: ChildProcess | null = null;
   private readonly loadedModels = new Set<string>();
+  private exitHookInstalled = false;
 
   async isUp(): Promise<boolean> {
     try {
@@ -35,7 +38,56 @@ export class Ollama {
   }
 
   async ensureUp(): Promise<void> {
-    if (await this.isUp()) return;
+    if (await this.isUp()) {
+      log.debug('ollama already running');
+      return;
+    }
+
+    if (!config.ollama.manageLifecycle) {
+      throw new OllamaError(
+        `Ollama is not reachable at ${config.ollama.baseUrl} and OLLAMA_MANAGE_LIFECYCLE is disabled`,
+      );
+    }
+
+    log.info('starting ollama on demand', { binary: config.ollama.binary });
+    const child = spawn(config.ollama.binary, ['serve'], {
+      stdio: 'ignore',
+      detached: false,
+      env: process.env,
+    });
+
+    child.on('error', (error) => {
+      log.error('failed to spawn ollama', { error: describeError(error) });
+    });
+
+    this.startedByUs = child;
+    this.installExitHook();
+
+    const deadline = Date.now() + config.ollama.startupTimeoutMs;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      if (child.exitCode !== null) {
+        this.startedByUs = null;
+        throw new OllamaError(`ollama serve exited immediately with code ${child.exitCode}`);
+      }
+      if (await this.isUp()) {
+        log.info('ollama ready');
+        return;
+      }
+    }
+
+    this.stopServer();
+    throw new OllamaError(`Ollama did not become ready within ${config.ollama.startupTimeoutMs}ms`);
+  }
+
+  private installExitHook(): void {
+    if (this.exitHookInstalled) return;
+    this.exitHookInstalled = true;
+    const handler = () => this.stopServer();
+    process.once('exit', handler);
+    process.once('SIGINT', handler);
+    process.once('SIGTERM', handler);
+  }
 
   async generate(options: GenerateOptions): Promise<string> {
     await this.ensureUp();
@@ -120,8 +172,21 @@ export class Ollama {
     this.loadedModels.clear();
   }
 
+  private stopServer(): void {
+    const child = this.startedByUs;
+    if (!child || child.exitCode !== null) return;
+    try {
+      child.kill('SIGTERM');
+      log.info('stopped ollama that we started');
+    } catch (error) {
+      log.debug('failed to stop ollama', { error: describeError(error) });
+    }
+    this.startedByUs = null;
+  }
+
   async shutdown(): Promise<void> {
     await this.unloadModels();
+    this.stopServer();
   }
 }
 
