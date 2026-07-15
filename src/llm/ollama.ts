@@ -89,8 +89,81 @@ export class Ollama {
     process.once('SIGTERM', handler);
   }
 
+  private async residentModels(): Promise<string[]> {
+    try {
+      const response = await fetch(`${config.ollama.baseUrl}/api/ps`);
+      if (!response.ok) return [];
+      const payload = (await response.json()) as { models?: Array<{ name?: string; model?: string }> };
+      return (payload.models ?? []).map((entry) => entry.name ?? entry.model ?? '').filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  private async releaseOtherModels(keep: string): Promise<void> {
+    const resident = await this.residentModels();
+    const stale = new Set([...this.loadedModels, ...resident].filter((model) => model && model !== keep));
+
+    for (const model of stale) {
+      try {
+        await fetch(`${config.ollama.baseUrl}/api/generate`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model, keep_alive: 0 }),
+        });
+        log.debug('released model to free memory', { model, for: keep });
+      } catch (error) {
+        log.debug('model release failed', { model, error: describeError(error) });
+      }
+      this.loadedModels.delete(model);
+    }
+  }
+
   async generate(options: GenerateOptions): Promise<string> {
+    const maxAttempts = 3;
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        return await this.generateOnce(options);
+      } catch (error) {
+        lastError = error;
+        const message = describeError(error).toLowerCase();
+        const transient =
+          message.includes('cuda') ||
+          message.includes('terminated') ||
+          message.includes('out of memory') ||
+          message.includes('http 500') ||
+          message.includes('http 503');
+        if (!transient || attempt === maxAttempts) break;
+        log.debug('retrying generation after transient model error', { attempt, model: options.model });
+        await this.forceEvictAll();
+        await new Promise((resolve) => setTimeout(resolve, 2_000 * attempt));
+      }
+    }
+
+    throw lastError instanceof OllamaError ? lastError : new OllamaError(describeError(lastError));
+  }
+
+  private async forceEvictAll(): Promise<void> {
+    const resident = await this.residentModels();
+    for (const model of resident) {
+      try {
+        await fetch(`${config.ollama.baseUrl}/api/generate`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model, keep_alive: 0 }),
+        });
+      } catch {
+        /* best effort */
+      }
+      this.loadedModels.delete(model);
+    }
+  }
+
+  private async generateOnce(options: GenerateOptions): Promise<string> {
     await this.ensureUp();
+    await this.releaseOtherModels(options.model);
 
     const body: Record<string, unknown> = {
       model: options.model,
