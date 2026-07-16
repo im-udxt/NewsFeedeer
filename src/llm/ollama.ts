@@ -100,6 +100,16 @@ export class Ollama {
     }
   }
 
+  private async waitUntilEvicted(model: string, timeoutMs = 30_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const resident = await this.residentModels();
+      if (!resident.includes(model)) return;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    log.warn('model still resident after unload request', { model });
+  }
+
   private async releaseOtherModels(keep: string): Promise<void> {
     const resident = await this.residentModels();
     const stale = new Set([...this.loadedModels, ...resident].filter((model) => model && model !== keep));
@@ -111,6 +121,7 @@ export class Ollama {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ model, keep_alive: 0 }),
         });
+        await this.waitUntilEvicted(model);
         log.debug('released model to free memory', { model, for: keep });
       } catch (error) {
         log.debug('model release failed', { model, error: describeError(error) });
@@ -154,6 +165,7 @@ export class Ollama {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ model, keep_alive: 0 }),
         });
+        await this.waitUntilEvicted(model);
       } catch {
         /* best effort */
       }
