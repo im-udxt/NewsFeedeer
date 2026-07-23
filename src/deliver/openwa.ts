@@ -1,4 +1,4 @@
-import { config } from '../config.js';
+import { config, toChatId } from '../config.js';
 import { log, describeError } from '../logger.js';
 
 export class OpenWaError extends Error {
@@ -172,7 +172,12 @@ export class OpenWaClient {
     return false;
   }
 
-  async sendText(chatId: string, text: string): Promise<SendResult> {
+  async sendText(text: string): Promise<SendResult> {
+    const chatId = toChatId(config.whatsapp.recipientPhone);
+    if (chatId !== config.whatsapp.recipientChatId) {
+      throw new OpenWaError('Refusing to send: resolved chat id does not match the configured recipient');
+    }
+
     const session = await this.ensureSession();
     const { data } = await this.request<{ messageId?: string; timestamp?: number }>(
       'POST',
