@@ -179,11 +179,28 @@ export class OpenWaClient {
     }
 
     const session = await this.ensureSession();
-    const { data } = await this.request<{ messageId?: string; timestamp?: number }>(
-      'POST',
-      `/api/sessions/${session.id}/messages/send-text`,
-      { chatId, text, linkPreview: false },
-    );
-    return { messageId: data?.messageId ?? null, timestamp: data?.timestamp ?? null };
+    const maxAttempts = 3;
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const { data } = await this.request<{ messageId?: string; timestamp?: number }>(
+          'POST',
+          `/api/sessions/${session.id}/messages/send-text`,
+          { chatId, text, linkPreview: false },
+        );
+        return { messageId: data?.messageId ?? null, timestamp: data?.timestamp ?? null };
+      } catch (error) {
+        lastError = error;
+        const status = error instanceof OpenWaError ? error.status : 0;
+        const retryable = status === 0 || status === 429 || status >= 500;
+        if (!retryable || attempt === maxAttempts) break;
+        const backoff = 2_000 * attempt;
+        log.warn('send failed, retrying', { attempt, backoff, error: describeError(error) });
+        await new Promise((resolve) => setTimeout(resolve, backoff));
+      }
+    }
+
+    throw lastError instanceof OpenWaError ? lastError : new OpenWaError(describeError(lastError));
   }
 }
