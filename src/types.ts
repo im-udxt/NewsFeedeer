@@ -40,6 +40,36 @@ export interface ScoredItem extends RawItem {
   prefilterReasons: string[];
 }
 
+export interface ExtractedItem extends ScoredItem {
+  bodyText: string;
+  extractionSource: 'article' | 'feed';
+  wordCount: number;
+  corroboration: number;
+  alsoReportedBy: string[];
+}
+
+export interface Judgement {
+  significance: number;
+  category: string;
+  reason: string;
+  isNoise: boolean;
+}
+
+export interface JudgedItem extends ExtractedItem {
+  judgement: Judgement;
+}
+
+export interface Briefing {
+  headline: string;
+  body: string;
+  whyItMatters: string;
+}
+
+export interface SummarizedItem extends JudgedItem {
+  briefing: Briefing;
+  groundingScore: number;
+}
+
 export interface RunStats {
   startedAt: number;
   finishedAt: number;
@@ -52,7 +82,6 @@ export interface RunStats {
   itemsJudged: number;
   itemsPassed: number;
   itemsSummarized: number;
-  itemsRejectedUngrounded: number;
   itemsSent: number;
   errors: string[];
 }

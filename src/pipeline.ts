@@ -1,0 +1,255 @@
+import type { ExtractedItem, JudgedItem, RunStats, SummarizedItem } from './types.js';
+import { config } from './config.js';
+import { log, describeError } from './logger.js';
+import { Store } from './store.js';
+import { FEEDS } from './ingest/feeds.js';
+import { fetchAllFeeds } from './ingest/rss.js';
+import { extractMany } from './ingest/extract.js';
+import { scoreItem } from './filter/prefilter.js';
+import { clusterItems } from './filter/cluster.js';
+import { Ollama } from './llm/ollama.js';
+import { judgeAll, passesGate } from './llm/judge.js';
+import { summarizeAll } from './llm/summarize.js';
+import { formatBriefing } from './deliver/format.js';
+import { OpenWaClient } from './deliver/openwa.js';
+
+export interface RunOptions {
+  dryRun: boolean;
+}
+
+export async function runPipeline(options: RunOptions): Promise<RunStats> {
+  const startedAt = Date.now();
+  const stats: RunStats = {
+    startedAt,
+    finishedAt: 0,
+    feedsPolled: 0,
+    feedsFailed: 0,
+    itemsSeen: 0,
+    itemsNew: 0,
+    itemsPrefiltered: 0,
+    itemsExtracted: 0,
+    itemsJudged: 0,
+    itemsPassed: 0,
+    itemsSummarized: 0,
+    itemsRejectedUngrounded: 0,
+    itemsSent: 0,
+    errors: [],
+  };
+
+  const store = new Store();
+  const ollama = new Ollama();
+
+  try {
+    const feedResults = await fetchAllFeeds(FEEDS, store);
+    stats.feedsPolled = feedResults.length;
+    stats.feedsFailed = feedResults.filter((result) => result.error).length;
+    for (const result of feedResults) {
+      if (result.error) stats.errors.push(`${result.source.id}: ${result.error}`);
+    }
+
+    const rawItems = feedResults.flatMap((result) => result.items);
+    stats.itemsSeen = rawItems.length;
+
+    const scoredAll = rawItems.map(scoreItem);
+    const withinRun = new Map<string, (typeof scoredAll)[number]>();
+    for (const item of scoredAll) {
+      const existing = withinRun.get(item.dedupKey);
+      if (!existing || item.prefilterScore > existing.prefilterScore) withinRun.set(item.dedupKey, item);
+    }
+
+    const unseen = [...withinRun.values()].filter((item) => !store.hasSeen(item.dedupKey));
+    stats.itemsNew = unseen.length;
+
+    const candidates = unseen
+      .filter((item) => item.prefilterScore >= config.filter.minPrefilterScore)
+      .sort((a, b) => b.prefilterScore - a.prefilterScore)
+      .slice(0, config.filter.maxCandidatesPerRun);
+    stats.itemsPrefiltered = candidates.length;
+
+    const dropped = unseen.filter((item) => item.prefilterScore < config.filter.minPrefilterScore);
+    for (const item of dropped) {
+      store.recordItem({
+        dedupKey: item.dedupKey,
+        canonicalUrl: item.canonicalUrl,
+        title: item.title,
+        sourceId: item.sourceId,
+        publishedAt: item.publishedAt,
+        status: 'filtered',
+      });
+    }
+
+    if (candidates.length === 0) {
+      log.info('nothing cleared the prefilter', { seen: stats.itemsSeen, new: stats.itemsNew });
+      stats.finishedAt = Date.now();
+      store.recordRun(startedAt, stats.finishedAt, stats);
+      return stats;
+    }
+
+    const clusters = clusterItems(candidates);
+    log.info('clustered candidates', { candidates: candidates.length, clusters: clusters.length });
+
+    const leads = clusters.slice(0, config.filter.maxCandidatesPerRun);
+    const extracted: ExtractedItem[] = [];
+
+    await extractMany(
+      leads.map((cluster) => cluster.lead),
+      (item, result) => {
+        const cluster = clusters.find((entry) => entry.lead.dedupKey === item.dedupKey);
+        extracted.push({
+          ...item,
+          bodyText: result.text,
+          extractionSource: result.source,
+          wordCount: result.wordCount,
+          corroboration: cluster?.corroboration ?? 1,
+          alsoReportedBy: cluster?.alsoReportedBy ?? [],
+        });
+      },
+    );
+
+    const substantive = extracted.filter((item) => item.wordCount >= 60);
+    stats.itemsExtracted = substantive.length;
+    log.info('extracted article text', {
+      attempted: extracted.length,
+      usable: substantive.length,
+      fromArticle: substantive.filter((item) => item.extractionSource === 'article').length,
+    });
+
+    if (substantive.length === 0) {
+      stats.finishedAt = Date.now();
+      store.recordRun(startedAt, stats.finishedAt, stats);
+      return stats;
+    }
+
+    const judged = await judgeAll(ollama, substantive);
+    stats.itemsJudged = judged.length;
+
+    const passed: JudgedItem[] = [];
+    for (const item of judged) {
+      if (passesGate(item)) {
+        passed.push(item);
+        continue;
+      }
+      store.recordItem({
+        dedupKey: item.dedupKey,
+        canonicalUrl: item.canonicalUrl,
+        title: item.title,
+        sourceId: item.sourceId,
+        publishedAt: item.publishedAt,
+        status: 'judged_out',
+        significance: item.judgement.significance,
+      });
+    }
+
+    passed.sort((a, b) => b.judgement.significance - a.judgement.significance);
+    stats.itemsPassed = passed.length;
+    log.info('significance gate', { judged: judged.length, passed: passed.length });
+
+    const selected = passed.slice(0, config.filter.maxMessagesPerRun);
+
+    const summarized = await summarizeAll(ollama, selected);
+    stats.itemsSummarized = summarized.length;
+
+    for (const item of selected) {
+      if (summarized.some((entry) => entry.dedupKey === item.dedupKey)) continue;
+      store.recordItem({
+        dedupKey: item.dedupKey,
+        canonicalUrl: item.canonicalUrl,
+        title: item.title,
+        sourceId: item.sourceId,
+        publishedAt: item.publishedAt,
+        status: 'ungrounded',
+        significance: item.judgement.significance,
+      });
+    }
+
+    await ollama.shutdown();
+
+    if (summarized.length === 0) {
+      log.info('no grounded briefings produced this run');
+      stats.finishedAt = Date.now();
+      store.recordRun(startedAt, stats.finishedAt, stats);
+      return stats;
+    }
+
+    await deliver(summarized, store, stats, options.dryRun);
+
+    stats.finishedAt = Date.now();
+    store.recordRun(startedAt, stats.finishedAt, stats);
+    return stats;
+  } catch (error) {
+    const message = describeError(error);
+    stats.errors.push(message);
+    log.error('pipeline failed', { error: message });
+    stats.finishedAt = Date.now();
+    try {
+      store.recordRun(startedAt, stats.finishedAt, stats);
+    } catch {
+      /* store may be unusable */
+    }
+    throw error;
+  } finally {
+    try {
+      await ollama.shutdown();
+    } catch {
+      /* best effort */
+    }
+    store.prune();
+    store.close();
+  }
+}
+
+async function deliver(
+  items: SummarizedItem[],
+  store: Store,
+  stats: RunStats,
+  dryRun: boolean,
+): Promise<void> {
+  if (dryRun) {
+    for (const item of items) {
+      process.stdout.write(`\n${'-'.repeat(60)}\n${formatBriefing(item)}\n`);
+    }
+    process.stdout.write(`\n${'-'.repeat(60)}\n`);
+    log.info('dry run, nothing sent', { messages: items.length });
+    return;
+  }
+
+  const client = new OpenWaClient();
+  const connected = await client.isConnected();
+  if (!connected) {
+    throw new Error(
+      'OpenWA session is not connected. Run "npm run login" and scan the QR code with the sending WhatsApp account.',
+    );
+  }
+
+  for (const [index, item] of items.entries()) {
+    const text = formatBriefing(item);
+    try {
+      const result = await client.sendText(text);
+      store.recordSent(item.dedupKey, item.briefing.headline, result.messageId);
+      store.recordItem({
+        dedupKey: item.dedupKey,
+        canonicalUrl: item.canonicalUrl,
+        title: item.title,
+        sourceId: item.sourceId,
+        publishedAt: item.publishedAt,
+        status: 'sent',
+        significance: item.judgement.significance,
+      });
+      stats.itemsSent += 1;
+      log.info('sent briefing', {
+        messageId: result.messageId,
+        significance: item.judgement.significance,
+        grounding: item.groundingScore,
+        headline: item.briefing.headline.slice(0, 70),
+      });
+    } catch (error) {
+      const message = describeError(error);
+      stats.errors.push(`send failed: ${message}`);
+      log.error('failed to send briefing', { error: message, headline: item.briefing.headline.slice(0, 60) });
+    }
+
+    if (index < items.length - 1 && config.whatsapp.gapBetweenMessagesMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, config.whatsapp.gapBetweenMessagesMs));
+    }
+  }
+}
