@@ -1,0 +1,184 @@
+import { config } from './config.js';
+import { log, describeError } from './logger.js';
+import { runPipeline } from './pipeline.js';
+import { Store } from './store.js';
+import { Ollama } from './llm/ollama.js';
+import { OpenWaClient } from './deliver/openwa.js';
+import { FEEDS } from './ingest/feeds.js';
+
+function usage(): void {
+  process.stdout.write(`NewsFeedeer
+
+Usage: newsfeedeer <command> [options]
+
+Commands:
+  run [--dry-run]               Run the pipeline once
+  doctor                        Check configuration, Ollama, models and the OpenWA gateway
+  login                         Create the OpenWA session and print the QR code to scan
+  test-message [text]           Send one test message to the configured recipient
+  help                          Show this message
+`);
+}
+
+async function doctor(): Promise<number> {
+  let failures = 0;
+  const line = (ok: boolean, label: string, detail = ''): void => {
+    if (!ok) failures += 1;
+    process.stdout.write(`${ok ? 'ok  ' : 'FAIL'}  ${label}${detail ? `  ${detail}` : ''}\n`);
+  };
+
+  process.stdout.write('Configuration\n');
+  line(true, 'recipient', config.whatsapp.recipientChatId);
+  line(true, 'sender', config.whatsapp.senderPhone);
+  line(true, 'timezone', config.timezone);
+  line(true, 'feeds configured', String(FEEDS.length));
+  line(
+    config.filter.minSignificance >= 1 && config.filter.maxMessagesPerDay >= 1,
+    'thresholds',
+    `significance>=${config.filter.minSignificance} cap=${config.filter.maxMessagesPerDay}/day`,
+  );
+
+  process.stdout.write('\nOllama\n');
+  const ollama = new Ollama();
+  const up = await ollama.isUp();
+  line(up || config.ollama.manageLifecycle, 'reachable or manageable', up ? 'running' : 'will start on demand');
+  try {
+    await ollama.ensureUp();
+    line(true, 'startup', 'ready');
+    line(await ollama.hasModel(config.ollama.judgeModel), 'judge model', config.ollama.judgeModel);
+    line(await ollama.hasModel(config.ollama.writerModel), 'writer model', config.ollama.writerModel);
+  } catch (error) {
+    line(false, 'startup', describeError(error));
+  }
+  await ollama.shutdown();
+
+  process.stdout.write('\nOpenWA\n');
+  const client = new OpenWaClient();
+  const healthy = await client.health();
+  line(healthy, 'gateway reachable', config.openwa.baseUrl);
+  if (healthy) {
+    try {
+      const session = await client.status();
+      if (!session) {
+        line(false, 'session', `"${config.openwa.sessionName}" does not exist yet, run: npm run login`);
+      } else {
+        const connected = await client.isConnected();
+        line(connected, 'session', `${session.name} status=${session.status} phone=${session.phone ?? 'none'}`);
+        if (connected && session.phone) {
+          const digits = session.phone.replace(/[^0-9]/g, '');
+          line(
+            digits.endsWith(config.whatsapp.senderPhone) || config.whatsapp.senderPhone.endsWith(digits),
+            'sender matches WHATSAPP_FROM',
+            `${digits} vs ${config.whatsapp.senderPhone}`,
+          );
+        }
+      }
+    } catch (error) {
+      line(false, 'session', describeError(error));
+    }
+  }
+
+  process.stdout.write('\nDatabase\n');
+  const store = new Store();
+  const totals = store.totals();
+  line(true, 'totals', `items=${totals.items} sent=${totals.sent} runs=${totals.runs}`);
+  store.close();
+
+  process.stdout.write(`\n${failures === 0 ? 'All checks passed.' : `${failures} check(s) failed.`}\n`);
+  return failures === 0 ? 0 : 1;
+}
+
+async function login(): Promise<number> {
+  const client = new OpenWaClient();
+  if (!(await client.health())) {
+    process.stderr.write(`OpenWA gateway is not reachable at ${config.openwa.baseUrl}\n`);
+    return 1;
+  }
+
+  await client.ensureSession();
+  if (await client.isConnected()) {
+    process.stdout.write('Session is already connected. Nothing to do.\n');
+    return 0;
+  }
+
+  await client.startSession();
+  process.stdout.write('Waiting for QR code...\n');
+
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    if (await client.isConnected()) {
+      process.stdout.write('Connected.\n');
+      return 0;
+    }
+    const qr = await client.getQr();
+    if (!qr) continue;
+
+    process.stdout.write(`\nOpen WhatsApp on ${config.whatsapp.senderPhone}, go to Linked Devices, and scan the QR.\n`);
+
+    process.stdout.write(`\n${qr}\n\n`);
+    break;
+  }
+
+  process.stdout.write('Waiting for you to scan (up to 3 minutes)...\n');
+  const connected = await client.waitUntilConnected(180_000);
+  process.stdout.write(connected ? 'Connected.\n' : 'Timed out waiting for the scan.\n');
+  return connected ? 0 : 1;
+}
+
+async function testMessage(text: string): Promise<number> {
+  const client = new OpenWaClient();
+  if (!(await client.isConnected())) {
+    process.stderr.write('Session is not connected. Run: npm run login\n');
+    return 1;
+  }
+  const result = await client.sendText(text);
+  process.stdout.write(`sent to ${config.whatsapp.recipientChatId} messageId=${result.messageId ?? 'unknown'}\n`);
+  return 0;
+}
+
+async function main(): Promise<number> {
+  const argv = process.argv.slice(2);
+  const command = argv[0] ?? 'help';
+  const flags = new Set(argv.filter((arg) => arg.startsWith('--')));
+
+  switch (command) {
+    case 'run': {
+      const stats = await runPipeline({ dryRun: flags.has('--dry-run') });
+      log.info('run finished', {
+        seen: stats.itemsSeen,
+        new: stats.itemsNew,
+        candidates: stats.itemsPrefiltered,
+        judged: stats.itemsJudged,
+        passed: stats.itemsPassed,
+        summarized: stats.itemsSummarized,
+        sent: stats.itemsSent,
+        durationMs: stats.finishedAt - stats.startedAt,
+      });
+      return 0;
+    }
+    case 'doctor':
+      return doctor();
+    case 'login':
+      return login();
+    case 'test-message':
+      return testMessage(argv.slice(1).join(' ') || 'NewsFeedeer test message. If you can read this, delivery works.');
+    case 'help':
+    case '--help':
+    case '-h':
+      usage();
+      return 0;
+    default:
+      process.stderr.write(`Unknown command: ${command}\n\n`);
+      usage();
+      return 1;
+  }
+}
+
+main()
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((error: unknown) => {
+    log.error('fatal', { error: describeError(error) });
+    process.exitCode = 1;
+  });
