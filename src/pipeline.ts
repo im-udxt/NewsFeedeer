@@ -15,6 +15,25 @@ import { OpenWaClient } from './deliver/openwa.js';
 
 export interface RunOptions {
   dryRun: boolean;
+  seedOnly?: boolean;
+  limit?: number;
+}
+
+const ROLLING_DAY_MS = 24 * 60 * 60 * 1000;
+
+export function inQuietHours(date = new Date()): boolean {
+  if (!config.schedule.quietHoursEnabled) return false;
+  const hour = Number(
+    new Intl.DateTimeFormat('en-GB', {
+      hour: 'numeric',
+      hour12: false,
+      timeZone: config.timezone,
+    }).format(date),
+  );
+  const { quietHoursStart: start, quietHoursEnd: end } = config.schedule;
+  if (start === end) return false;
+  if (start < end) return hour >= start && hour < end;
+  return hour >= start || hour < end;
 }
 
 export async function runPipeline(options: RunOptions): Promise<RunStats> {
@@ -59,6 +78,23 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
 
     const unseen = [...withinRun.values()].filter((item) => !store.hasSeen(item.dedupKey));
     stats.itemsNew = unseen.length;
+
+    if (options.seedOnly) {
+      for (const item of unseen) {
+        store.recordItem({
+          dedupKey: item.dedupKey,
+          canonicalUrl: item.canonicalUrl,
+          title: item.title,
+          sourceId: item.sourceId,
+          publishedAt: item.publishedAt,
+          status: 'seen',
+        });
+      }
+      log.info('seed run complete, backlog marked as seen without sending', { items: stats.itemsNew });
+      stats.finishedAt = Date.now();
+      store.recordRun(startedAt, stats.finishedAt, stats);
+      return stats;
+    }
 
     const candidates = unseen
       .filter((item) => item.prefilterScore >= config.filter.minPrefilterScore)
@@ -144,10 +180,25 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
     stats.itemsPassed = passed.length;
     log.info('significance gate', { judged: judged.length, passed: passed.length });
 
-    const selected = passed.slice(0, config.filter.maxMessagesPerRun);
+    const sentToday = store.countSentSince(Date.now() - ROLLING_DAY_MS);
+    const dailyRemaining = Math.max(0, config.filter.maxMessagesPerDay - sentToday);
+    const allowance = Math.min(config.filter.maxMessagesPerRun, dailyRemaining, options.limit ?? Number.MAX_SAFE_INTEGER);
+
+    if (allowance <= 0) {
+      log.info('daily message cap reached, holding items for later', { sentToday, cap: config.filter.maxMessagesPerDay });
+      stats.finishedAt = Date.now();
+      store.recordRun(startedAt, stats.finishedAt, stats);
+      return stats;
+    }
+
+    const selected = passed.slice(0, allowance);
+    for (const item of passed.slice(allowance)) {
+      log.debug('holding item beyond run allowance', { title: item.title.slice(0, 60) });
+    }
 
     const summarized = await summarizeAll(ollama, selected);
     stats.itemsSummarized = summarized.length;
+    stats.itemsRejectedUngrounded = selected.length - summarized.length;
 
     for (const item of selected) {
       if (summarized.some((entry) => entry.dedupKey === item.dedupKey)) continue;

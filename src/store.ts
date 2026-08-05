@@ -12,6 +12,12 @@ export interface FeedState {
   consecutiveFailures: number;
 }
 
+export interface SentRecord {
+  dedupKey: string;
+  headline: string;
+  sentAt: number;
+}
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -39,6 +45,15 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS idx_items_first_seen ON items(first_seen);
       CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
+
+      CREATE TABLE IF NOT EXISTS sent (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        dedup_key  TEXT NOT NULL,
+        headline   TEXT NOT NULL,
+        message_id TEXT,
+        sent_at    INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sent_at ON sent(sent_at);
 
       CREATE TABLE IF NOT EXISTS feed_state (
         source_id            TEXT PRIMARY KEY,
@@ -99,6 +114,26 @@ export class Store {
       );
   }
 
+  recordSent(dedupKey: string, headline: string, messageId: string | null): void {
+    this.db
+      .prepare('INSERT INTO sent (dedup_key, headline, message_id, sent_at) VALUES (?, ?, ?, ?)')
+      .run(dedupKey, headline, messageId, Date.now());
+  }
+
+  countSentSince(sinceEpochMs: number): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS n FROM sent WHERE sent_at >= ?').get(sinceEpochMs) as
+      | { n: number }
+      | undefined;
+    return row?.n ?? 0;
+  }
+
+  recentSent(limit: number): SentRecord[] {
+    const rows = this.db
+      .prepare('SELECT dedup_key, headline, sent_at FROM sent ORDER BY sent_at DESC LIMIT ?')
+      .all(limit) as Array<{ dedup_key: string; headline: string; sent_at: number }>;
+    return rows.map((r) => ({ dedupKey: r.dedup_key, headline: r.headline, sentAt: r.sent_at }));
+  }
+
   getFeedState(sourceId: string): FeedState {
     const row = this.db
       .prepare('SELECT etag, last_modified, consecutive_failures FROM feed_state WHERE source_id = ?')
@@ -134,6 +169,7 @@ export class Store {
   prune(olderThanDays = 90): number {
     const cutoff = Date.now() - olderThanDays * 86_400_000;
     const items = this.db.prepare('DELETE FROM items WHERE first_seen < ?').run(cutoff);
+    this.db.prepare('DELETE FROM sent WHERE sent_at < ?').run(cutoff);
     this.db.prepare('DELETE FROM runs WHERE finished_at < ?').run(cutoff);
     const removed = Number(items.changes ?? 0);
     if (removed > 0) log.debug('pruned old rows', { removed, olderThanDays });
