@@ -72,6 +72,23 @@ export class Store {
     `);
   }
 
+  isEmpty(): boolean {
+    const row = this.db.prepare('SELECT COUNT(*) AS n FROM items').get() as { n: number } | undefined;
+    return (row?.n ?? 0) === 0;
+  }
+
+  totals(): { items: number; sent: number; runs: number } {
+    const one = (sql: string): number => {
+      const row = this.db.prepare(sql).get() as { n: number } | undefined;
+      return row?.n ?? 0;
+    };
+    return {
+      items: one('SELECT COUNT(*) AS n FROM items'),
+      sent: one('SELECT COUNT(*) AS n FROM sent'),
+      runs: one('SELECT COUNT(*) AS n FROM runs'),
+    };
+  }
+
   hasSeen(dedupKey: string): boolean {
     const row = this.db.prepare('SELECT 1 FROM items WHERE dedup_key = ?').get(dedupKey);
     return row !== undefined;

@@ -12,9 +12,11 @@ function usage(): void {
 Usage: newsfeedeer <command> [options]
 
 Commands:
-  run [--dry-run]               Run the pipeline once
+  run [--dry-run] [--limit N]   Run the pipeline once
+  seed                          Mark the current backlog as seen without sending anything
   doctor                        Check configuration, Ollama, models and the OpenWA gateway
   login                         Create the OpenWA session and print the QR code to scan
+  status                        Show session state, database totals and recent sends
   test-message [text]           Send one test message to the configured recipient
   help                          Show this message
 `);
@@ -125,6 +127,33 @@ async function login(): Promise<number> {
   return connected ? 0 : 1;
 }
 
+async function status(): Promise<number> {
+  const client = new OpenWaClient();
+  const healthy = await client.health();
+  process.stdout.write(`gateway: ${healthy ? 'up' : 'down'} (${config.openwa.baseUrl})\n`);
+  if (healthy) {
+    const session = await client.status();
+    process.stdout.write(
+      session
+        ? `session: ${session.name} status=${session.status} phone=${session.phone ?? 'none'}\n`
+        : `session: "${config.openwa.sessionName}" not created yet\n`,
+    );
+  }
+
+  const store = new Store();
+  const totals = store.totals();
+  process.stdout.write(`database: items=${totals.items} sent=${totals.sent} runs=${totals.runs}\n`);
+  const recent = store.recentSent(10);
+  if (recent.length > 0) {
+    process.stdout.write('\nrecent sends:\n');
+    for (const entry of recent) {
+      process.stdout.write(`  ${new Date(entry.sentAt).toISOString()}  ${entry.headline.slice(0, 80)}\n`);
+    }
+  }
+  store.close();
+  return 0;
+}
+
 async function testMessage(text: string): Promise<number> {
   const client = new OpenWaClient();
   if (!(await client.isConnected())) {
@@ -140,10 +169,26 @@ async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   const command = argv[0] ?? 'help';
   const flags = new Set(argv.filter((arg) => arg.startsWith('--')));
+  const limitFlag = argv.find((arg) => arg.startsWith('--limit'));
+  const limit = limitFlag ? Number.parseInt(limitFlag.split('=')[1] ?? argv[argv.indexOf(limitFlag) + 1] ?? '', 10) : undefined;
 
   switch (command) {
     case 'run': {
-      const stats = await runPipeline({ dryRun: flags.has('--dry-run') });
+      const store = new Store();
+      const fresh = store.isEmpty();
+      store.close();
+
+      if (fresh && !flags.has('--dry-run')) {
+        log.info('first run detected, seeding backlog instead of sending 72 hours of history');
+        await runPipeline({ dryRun: false, seedOnly: true });
+        log.info('seed complete, the next run will send only genuinely new items');
+        return 0;
+      }
+
+      const stats = await runPipeline({
+        dryRun: flags.has('--dry-run'),
+        limit: Number.isFinite(limit) ? limit : undefined,
+      });
       log.info('run finished', {
         seen: stats.itemsSeen,
         new: stats.itemsNew,
@@ -156,10 +201,17 @@ async function main(): Promise<number> {
       });
       return 0;
     }
+    case 'seed': {
+      const stats = await runPipeline({ dryRun: false, seedOnly: true });
+      log.info('seeded', { items: stats.itemsNew });
+      return 0;
+    }
     case 'doctor':
       return doctor();
     case 'login':
       return login();
+    case 'status':
+      return status();
     case 'test-message':
       return testMessage(argv.slice(1).join(' ') || 'NewsFeedeer test message. If you can read this, delivery works.');
     case 'help':

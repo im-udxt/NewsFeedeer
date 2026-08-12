@@ -176,7 +176,13 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
       });
     }
 
-    passed.sort((a, b) => b.judgement.significance - a.judgement.significance);
+    passed.sort((a, b) => {
+      if (b.judgement.significance !== a.judgement.significance) {
+        return b.judgement.significance - a.judgement.significance;
+      }
+      if (b.corroboration !== a.corroboration) return b.corroboration - a.corroboration;
+      return b.prefilterScore - a.prefilterScore;
+    });
     stats.itemsPassed = passed.length;
     log.info('significance gate', { judged: judged.length, passed: passed.length });
 
