@@ -2,7 +2,7 @@ import type { Briefing, JudgedItem, SummarizedItem } from '../types.js';
 import type { Ollama } from './ollama.js';
 import { config } from '../config.js';
 import { log, describeError } from '../logger.js';
-import { checkGrounding } from './grounding.js';
+import { checkGrounding, filterFalsePositiveClaims } from './grounding.js';
 
 const BRIEFING_SCHEMA = {
   type: 'object',
@@ -164,9 +164,13 @@ export async function summarizeItem(ollama: Ollama, item: JudgedItem): Promise<S
       });
     }
 
-    const flagged = Array.isArray(semantic.unsupportedClaims) ? semantic.unsupportedClaims : [];
+    const flagged = filterFalsePositiveClaims(
+      Array.isArray(semantic.unsupportedClaims) ? semantic.unsupportedClaims : [],
+      `${item.bodyText}\n${context}`,
+      combined,
+    );
 
-    const semanticPenalty = Math.min(flagged.length, 4) * 0.12;
+    const semanticPenalty = Math.min(flagged.length, 4) * 0.1;
     const groundingScore = Number(Math.max(0, programmatic.score - semanticPenalty).toFixed(3));
 
     log.debug('grounding', {
@@ -174,7 +178,8 @@ export async function summarizeItem(ollama: Ollama, item: JudgedItem): Promise<S
       programmatic: programmatic.score,
       checked: programmatic.checked,
       unsupported: programmatic.unsupported.slice(0, 4),
-      semanticClaims: flagged.length,
+      semanticRaw: semantic.unsupportedClaims.length,
+      semanticGenuine: flagged.length,
       final: groundingScore,
       title: item.title.slice(0, 55),
     });

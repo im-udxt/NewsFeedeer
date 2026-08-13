@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkGrounding } from '../dist/llm/grounding.js';
+import { checkGrounding, filterFalsePositiveClaims } from '../dist/llm/grounding.js';
 
 const SOURCE = `NVIDIA today announced the Rubin architecture at its GTC conference.
 The company said Rubin delivers 3.4x the inference throughput of Blackwell and ships with 288 GB of HBM4 memory.

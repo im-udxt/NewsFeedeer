@@ -35,13 +35,34 @@ function numericTokens(text: string): string[] {
     .filter((token) => token.length > 0 && !STRUCTURAL_NUMBERS.has(token));
 }
 
+function looksLikeEntity(token: string): boolean {
+  if (/\d/.test(token)) return true;
+  if (/^[A-Z]{2,6}$/.test(token)) return true;
+  if (/[A-Z]/.test(token.slice(1))) return true;
+  return false;
+}
+
 function properNouns(text: string): string[] {
-  const candidates = text.match(/\b[A-Z][A-Za-z0-9.+-]{2,}\b/g) ?? [];
-  const acronyms = text.match(/\b[A-Z]{2,6}\b/g) ?? [];
-  const merged = [...candidates, ...acronyms]
-    .map((token) => token.replace(/[.]+$/, ''))
-    .filter((token) => token.length >= 3 && !COMMON_WORDS.has(token));
-  return [...new Set(merged)];
+  const found: string[] = [];
+  const pattern = /\b[A-Z][A-Za-z0-9.+-]{2,}\b/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = pattern.exec(text)) !== null) {
+    const token = match[0].replace(/[.]+$/, '');
+    if (token.length < 3 || COMMON_WORDS.has(token)) continue;
+
+    const before = text.slice(0, match.index).trimEnd();
+    const sentenceInitial = before.length === 0 || /[.!?:;"'\n]$/.test(before);
+
+    if (sentenceInitial && !looksLikeEntity(token)) {
+      const elsewhere = new RegExp(`[^.!?:;"'\\n]\\s+${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+      if (!elsewhere.test(text)) continue;
+    }
+
+    found.push(token);
+  }
+
+  return [...new Set(found)];
 }
 
 function quotedSpans(text: string): string[] {
@@ -59,6 +80,47 @@ function numberAppears(token: string, haystack: string): boolean {
     if (trimmed !== token && haystack.includes(trimmed)) return true;
   }
   return false;
+}
+
+const CLAIM_STOP_WORDS = new Set([
+  'the', 'a', 'an', 'and', 'or', 'but', 'of', 'to', 'in', 'on', 'for', 'with', 'at', 'by', 'from',
+  'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'that', 'this', 'these',
+  'those', 'has', 'have', 'had', 'will', 'would', 'can', 'could', 'may', 'might', 'not', 'no',
+  'claim', 'claims', 'states', 'stated', 'says', 'said', 'article', 'source', 'text', 'briefing',
+  'mentions', 'mentioned', 'about', 'which', 'there', 'their', 'they', 'them', 'than', 'then',
+]);
+
+function contentTokens(text: string): string[] {
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9.+#-]+/g, ' ')
+    .split(/\s+/)
+    .map((token) => token.replace(/^[-.]+|[-.]+$/g, ''))
+    .filter((token) => token.length >= 4 && !CLAIM_STOP_WORDS.has(token));
+  return [...new Set(tokens)];
+}
+
+export function filterFalsePositiveClaims(claims: string[], sourceText: string, briefing: string): string[] {
+  const haystack = normaliseForMatch(sourceText);
+  const briefingText = normaliseForMatch(briefing);
+  const genuine: string[] = [];
+
+  for (const claim of claims) {
+    if (typeof claim !== 'string' || claim.trim().length < 8) continue;
+
+    const tokens = contentTokens(claim);
+    if (tokens.length === 0) continue;
+
+    const presentInBriefing = tokens.filter((token) => briefingText.includes(token)).length;
+    if (presentInBriefing / tokens.length < 0.4) continue;
+
+    const presentInSource = tokens.filter((token) => haystack.includes(token)).length;
+    const coverage = presentInSource / tokens.length;
+
+    if (coverage < 0.7) genuine.push(claim);
+  }
+
+  return genuine;
 }
 
 export function checkGrounding(summary: string, sourceText: string, extraContext = ''): GroundingReport {
