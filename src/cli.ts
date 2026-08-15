@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { config } from './config.js';
 import { log, describeError } from './logger.js';
 import { runPipeline } from './pipeline.js';
@@ -117,7 +119,15 @@ async function login(): Promise<number> {
 
     process.stdout.write(`\nOpen WhatsApp on ${config.whatsapp.senderPhone}, go to Linked Devices, and scan the QR.\n`);
 
-    process.stdout.write(`\n${qr}\n\n`);
+    const dataUrl = qr.match(/^data:image\/(png|jpeg);base64,(.+)$/);
+    if (dataUrl?.[2]) {
+      mkdirSync(config.dataDir, { recursive: true });
+      const file = resolve(config.dataDir, `qr.${dataUrl[1] === 'jpeg' ? 'jpg' : 'png'}`);
+      writeFileSync(file, Buffer.from(dataUrl[2], 'base64'));
+      process.stdout.write(`\nQR image saved to:\n  ${file}\n\nOpen that file, or open ${config.openwa.baseUrl} in a browser.\n\n`);
+    } else {
+      process.stdout.write(`\n${qr}\n\n`);
+    }
     break;
   }
 
