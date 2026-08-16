@@ -111,8 +111,7 @@ export class Ollama {
   }
 
   private async releaseOtherModels(keep: string): Promise<void> {
-    const resident = await this.residentModels();
-    const stale = new Set([...this.loadedModels, ...resident].filter((model) => model && model !== keep));
+    const stale = new Set([...this.loadedModels].filter((model) => model && model !== keep));
 
     for (const model of stale) {
       try {
@@ -157,8 +156,7 @@ export class Ollama {
   }
 
   private async forceEvictAll(): Promise<void> {
-    const resident = await this.residentModels();
-    for (const model of resident) {
+    for (const model of [...this.loadedModels]) {
       try {
         await fetch(`${config.ollama.baseUrl}/api/generate`, {
           method: 'POST',
