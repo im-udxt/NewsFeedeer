@@ -35,7 +35,7 @@ If a briefing fails, it is rewritten once with the specific failures fed back. I
 - A heuristic score threshold before any model runs.
 - A significance rubric where 7 out of 10 is the bar and most things score 4 to 6.
 - A hard cap of 4 messages per run and 8 per rolling 24 hours.
-- Quiet hours, midnight to 07:00 by default.
+- Quiet hours, 19:00 to 06:00 by default, so nothing arrives overnight.
 - On a fresh install the first run marks the existing backlog as seen instead of sending three days of history at you.
 
 Items above the cap are not discarded. They stay unseen and compete again on the next run.
@@ -124,7 +124,7 @@ All configuration is environment variables, validated at startup. See `.env.exam
 | `MAX_MESSAGES_PER_RUN` | `4` | Hard cap per cycle |
 | `MIN_GROUNDING_SCORE` | `0.8` | Grounding bar below which a briefing is rewritten or dropped |
 | `SCHEDULE_CRON` | `0 */2 * * *` | Polling cadence |
-| `QUIET_HOURS_START` / `END` | `0` / `7` | Local hours during which nothing is sent |
+| `QUIET_HOURS_START` / `END` | `19` / `6` | Local hours during which nothing is sent. Wraps over midnight. |
 | `OLLAMA_WRITER_MODEL` | `qwen3:8b` | The model that writes briefings |
 | `OLLAMA_JUDGE_MODEL` | `qwen3:4b` | The cheaper model that scores significance |
 

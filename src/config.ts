@@ -148,8 +148,8 @@ export const config = {
   schedule: {
     cron: str('SCHEDULE_CRON', '0 */2 * * *'),
     runOnStart: bool('RUN_ON_START', true),
-    quietHoursStart: int('QUIET_HOURS_START', 0, 0, 23),
-    quietHoursEnd: int('QUIET_HOURS_END', 7, 0, 23),
+    quietHoursStart: int('QUIET_HOURS_START', 19, 0, 23),
+    quietHoursEnd: int('QUIET_HOURS_END', 6, 0, 23),
     quietHoursEnabled: bool('QUIET_HOURS_ENABLED', true),
   },
 } as const;
