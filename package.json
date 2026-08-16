@@ -1,6 +1,6 @@
 {
   "name": "newsfeedeer",
-  "version": "0.6.0",
+  "version": "0.9.0",
   "private": false,
   "description": "Autonomous tech news engine that reads the feeds you would never have time for and sends you a short spoken-style WhatsApp briefing only when something is actually worth knowing.",
   "license": "MIT",
@@ -18,8 +18,12 @@
     "once": "node --disable-warning=ExperimentalWarning dist/cli.js run",
     "dry": "node --disable-warning=ExperimentalWarning dist/cli.js run --dry-run",
     "doctor": "node --disable-warning=ExperimentalWarning dist/cli.js doctor",
+    "login": "node --disable-warning=ExperimentalWarning dist/cli.js login",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "status": "node --disable-warning=ExperimentalWarning dist/cli.js status",
+    "seed": "node --disable-warning=ExperimentalWarning dist/cli.js seed"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",

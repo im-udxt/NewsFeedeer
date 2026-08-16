@@ -1,21 +1,146 @@
 # NewsFeedeer
 
-An autonomous tech news engine. It reads the feeds I never have time for and sends me a short
-WhatsApp briefing when something is actually worth knowing.
+An autonomous tech news engine. It reads the feeds you never have time for, decides what is actually worth your attention, and sends you a short spoken-style WhatsApp briefing about it.
 
-Work in progress.
+No dashboard. No links to click. No digest of fifty headlines. Just a message that tells you the thing, the way a well-read friend would.
 
-## Idea
+## What it does
 
-- Poll a curated set of tech RSS feeds
-- Drop anything already seen
-- Decide what is actually significant instead of forwarding everything
-- Summarise it locally with Ollama, no cloud models
-- Send it to one WhatsApp number through a self hosted OpenWA gateway
+Every couple of hours it:
 
-## Status
+1. Polls 35 curated tech sources covering AI research, silicon, systems, security, infrastructure and science.
+2. Drops anything it has already seen, using canonical URL and title hashing.
+3. Scores what is left with a heuristic pass that kills deals, listicles, rumours, puzzle answers and engagement bait outright.
+4. Groups the same story reported by several outlets into one item, so you hear about it once.
+5. Pulls the full article text and asks a local model to judge how significant it really is.
+6. Writes a briefing with a larger local model, strictly grounded in the article text.
+7. Verifies that briefing against the source before anything is sent.
+8. Sends it to one WhatsApp number through a self-hosted OpenWA gateway.
 
-Nothing works yet. Setting up the skeleton.
+Everything runs locally. No cloud LLM, no API keys for inference, no article content leaving the machine.
+
+## How it avoids hallucinating
+
+This was the main design constraint, so the writing path has four independent guards:
+
+- **Deterministic decoding.** Temperature 0, fixed seed, thinking disabled, JSON schema enforced by the runtime.
+- **Grounded prompting.** The model only ever sees one article and is told that anything not in that text does not exist.
+- **A deterministic grounding checker.** Every number, proper noun, acronym and quoted span in the generated briefing is checked against the source text. A fabricated benchmark figure, price or company name fails this check. It is plain string matching, so it cannot itself hallucinate.
+- **A model verifier with a precision filter.** A second pass lists claims it thinks are unsupported. Because that verifier over-flags paraphrases, each flagged claim is then confirmed programmatically against the source, and false positives are discarded before they count.
+
+If a briefing fails, it is rewritten once with the specific failures fed back. If it fails again, the item is dropped rather than sent. Silence is preferred over a confident wrong answer.
+
+## How it avoids spamming you
+
+- A heuristic score threshold before any model runs.
+- A significance rubric where 7 out of 10 is the bar and most things score 4 to 6.
+- A hard cap of 4 messages per run and 8 per rolling 24 hours.
+- Quiet hours, midnight to 07:00 by default.
+- On a fresh install the first run marks the existing backlog as seen instead of sending three days of history at you.
+
+Items above the cap are not discarded. They stay unseen and compete again on the next run.
+
+## Requirements
+
+- Node 22 or newer
+- [Ollama](https://ollama.com) with `qwen3:4b` and `qwen3:8b`
+- A running [OpenWA](https://github.com/rmyndharis/OpenWA) gateway
+- A WhatsApp account to send from
+
+## Setup
+
+```bash
+git clone https://github.com/im-udittt/NewsFeedeer.git
+cd NewsFeedeer
+npm install
+cp .env.example .env
+```
+
+Edit `.env` and set at least `OPENWA_API_KEY`, `WHATSAPP_FROM` and `WHATSAPP_TO`.
+
+Start the gateway:
+
+```bash
+OPENWA_API_KEY=your-key docker compose -f deploy/openwa-compose.yml up -d
+```
+
+Link the sending account, then check everything:
+
+```bash
+npm run build
+npm run login
+npm run doctor
+```
+
+See what it would send without sending it:
+
+```bash
+npm run dry
+```
+
+Run it for real, once:
+
+```bash
+npm run once
+```
+
+Run it on a schedule:
+
+```bash
+npm start
+```
+
+## Keeping Ollama off your RAM
+
+The engine treats Ollama as an on-demand resource rather than a service.
+
+If Ollama is not running when a cycle starts, the engine starts it, and stops it again when the cycle finishes. If Ollama was already running, for example because you use it yourself, the engine leaves the server alone and only unloads its own models afterwards.
+
+It also never holds two models in memory at once. Before switching from the judge model to the writer model it evicts the first and waits for the memory to actually be released, which matters on machines where both models together would not fit.
+
+Between cycles the resident footprint is zero. Set `OLLAMA_MANAGE_LIFECYCLE=false` if you would rather manage it yourself.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `npm run once` | Run the pipeline once |
+| `npm run dry` | Run it but print the messages instead of sending |
+| `npm start` | Run continuously on the schedule |
+| `npm run doctor` | Check config, models, gateway and session |
+| `npm run login` | Create the session and print a QR to scan |
+| `npm run status` | Session state, totals and recent sends |
+| `npm run seed` | Mark the current backlog as seen without sending |
+| `npm test` | Run the test suite |
+
+## Configuration
+
+All configuration is environment variables, validated at startup. See `.env.example` for the full set. The ones worth knowing:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MIN_SIGNIFICANCE` | `7.0` | Bar for sending, out of 10. Raise it for less noise. |
+| `MAX_MESSAGES_PER_DAY` | `8` | Hard cap over a rolling 24 hours |
+| `MAX_MESSAGES_PER_RUN` | `4` | Hard cap per cycle |
+| `MIN_GROUNDING_SCORE` | `0.8` | Grounding bar below which a briefing is rewritten or dropped |
+| `SCHEDULE_CRON` | `0 */2 * * *` | Polling cadence |
+| `QUIET_HOURS_START` / `END` | `0` / `7` | Local hours during which nothing is sent |
+| `OLLAMA_WRITER_MODEL` | `qwen3:8b` | The model that writes briefings |
+| `OLLAMA_JUDGE_MODEL` | `qwen3:4b` | The cheaper model that scores significance |
+
+## Deploying to a Mac
+
+```bash
+./deploy/install-mac.sh
+```
+
+This checks prerequisites, builds, pulls the models, installs a launchd agent that starts at login and restarts on crash, and runs at low IO priority so it stays out of your way. It prints the commands for logs, status, start and stop when it finishes.
+
+## Sources
+
+35 feeds across arXiv, OpenAI, DeepMind, Google Research, Meta Engineering, Microsoft Research, BAIR, Hugging Face, NVIDIA, TechCrunch, The Verge, Ars Technica, MIT Technology Review, The Register, Tom's Hardware, Phoronix, Hacker News, GitHub, InfoQ, Krebs, BleepingComputer, Project Zero, AWS, Cloudflare, Kubernetes, Apple, Quanta, Nature and NASA.
+
+Edit `src/ingest/feeds.ts` to change them. Each source carries a weight and a topic set that feed into scoring.
 
 ## Licence
 
