@@ -1,0 +1,29 @@
+services:
+  openwa:
+    image: ghcr.io/rmyndharis/openwa:latest
+    container_name: openwa
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:2785:2785'
+    environment:
+      - PORT=2785
+      - NODE_ENV=production
+      - ENGINE_TYPE=baileys
+      - DATABASE_TYPE=sqlite
+      - API_MASTER_KEY=${OPENWA_API_KEY}
+      - ENABLE_SWAGGER=false
+    volumes:
+      - openwa-data:/app/data
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get('http://localhost:2785/api/health/ready',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+volumes:
+  openwa-data:
