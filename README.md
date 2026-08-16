@@ -131,10 +131,15 @@ All configuration is environment variables, validated at startup. See `.env.exam
 ## Deploying to a Mac
 
 ```bash
+cp deploy/.env.mac.example .env
 ./deploy/install-mac.sh
 ```
 
 This checks prerequisites, builds, pulls the models, installs a launchd agent that starts at login and restarts on crash, and runs at low IO priority so it stays out of your way. It prints the commands for logs, status, start and stop when it finishes.
+
+On a machine with 8 GB of unified memory, run `qwen3:4b` for both the judge and the writer, which is what `deploy/.env.mac.example` does. A 7B or larger writer will swap, and quality on this task is close enough that it is not worth it. The installer refuses to continue if it finds a large writer model configured on a small machine.
+
+The engine also shares the machine politely. It only ever unloads models it loaded itself, so anything you have running in Ollama for your own work is left alone.
 
 ## Sources
 

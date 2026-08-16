@@ -23,7 +23,18 @@ command -v ollama >/dev/null 2>&1 || fail "ollama is not installed. Install it f
 OLLAMA_BIN="$(command -v ollama)"
 echo "ollama at $OLLAMA_BIN"
 
-[ -f "$APP_DIR/.env" ] || fail "Missing $APP_DIR/.env. Copy .env.example to .env and fill it in first."
+[ -f "$APP_DIR/.env" ] || fail "Missing $APP_DIR/.env. Copy deploy/.env.mac.example to .env and fill it in first."
+
+RAM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+echo "memory ${RAM_GB} GB"
+
+WRITER_CHECK="$(grep -E '^OLLAMA_WRITER_MODEL=' "$APP_DIR/.env" | cut -d= -f2- | tr -d '"' || true)"
+WRITER_CHECK="${WRITER_CHECK:-qwen3:8b}"
+if [ "$RAM_GB" -le 8 ] && [ "${WRITER_CHECK#*:}" != "4b" ]; then
+  fail "This machine has ${RAM_GB} GB of memory and OLLAMA_WRITER_MODEL is '$WRITER_CHECK'.
+       A 7B or larger model will swap on this machine. Set both models to qwen3:4b in .env,
+       or start from deploy/.env.mac.example which is already tuned for it."
+fi
 
 say "==> Installing dependencies"
 cd "$APP_DIR"
