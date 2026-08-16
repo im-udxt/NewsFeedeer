@@ -83,6 +83,44 @@ test('parseJsonStrict throws on genuinely broken output', () => {
   assert.throws(() => parseJsonStrict('{"unterminated": '));
 });
 
+test('formatBriefing produces a clean message with no urls', () => {
+  const message = formatBriefing({
+    sourceName: 'Ars Technica',
+    publishedAt: Date.now() - 7_200_000,
+    corroboration: 1,
+    briefing: {
+      headline: 'Something concrete happened today',
+      body: 'A reasonably long body describing what happened in plain language for the reader.',
+      whyItMatters: 'It changes how a thing works.',
+    },
+  });
+  assert.ok(message.includes('*Something concrete happened today*'));
+  assert.ok(message.includes('Why it matters:'));
+  assert.ok(message.includes('Ars Technica'));
+  assert.ok(message.includes('2h ago'));
+  assert.ok(!/https?:\/\//.test(message));
+});
+
+test('formatBriefing credits corroborating outlets', () => {
+  const message = formatBriefing({
+    sourceName: 'The Verge',
+    publishedAt: Date.now() - 60_000,
+    corroboration: 3,
+    briefing: { headline: 'Headline text here', body: 'Body text that is long enough to pass.', whyItMatters: '' },
+  });
+  assert.ok(message.includes('The Verge and 2 others'));
+});
+
+test('formatBriefing caps message length', () => {
+  const message = formatBriefing({
+    sourceName: 'S',
+    publishedAt: Date.now(),
+    corroboration: 1,
+    briefing: { headline: 'H'.repeat(50), body: 'x'.repeat(9000), whyItMatters: 'y'.repeat(500) },
+  });
+  assert.ok(message.length <= 3900, `length was ${message.length}`);
+});
+
 test('phone normalisation strips formatting and builds a chat id', () => {
   assert.equal(normalisePhone('+91 98765 43210', 'test'), '919876543210');
   assert.equal(toChatId('919876543210'), '919876543210@c.us');

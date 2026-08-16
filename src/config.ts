@@ -112,16 +112,46 @@ export const config = {
     gapBetweenMessagesMs: int('WHATSAPP_GAP_MS', 4_000, 0, 120_000),
   },
 
+  ollama: {
+    baseUrl: str('OLLAMA_BASE_URL', 'http://127.0.0.1:11434').replace(/\/+$/, ''),
+    judgeModel: str('OLLAMA_JUDGE_MODEL', 'qwen3:4b'),
+    writerModel: str('OLLAMA_WRITER_MODEL', 'qwen3:8b'),
+    requestTimeoutMs: int('OLLAMA_TIMEOUT_MS', 180_000, 10_000, 900_000),
+    manageLifecycle: bool('OLLAMA_MANAGE_LIFECYCLE', true),
+    startupTimeoutMs: int('OLLAMA_STARTUP_TIMEOUT_MS', 60_000, 5_000, 300_000),
+    binary: str('OLLAMA_BINARY', 'ollama'),
+    numCtx: int('OLLAMA_NUM_CTX', 8_192, 2_048, 131_072),
+  },
+
   ingest: {
     feedTimeoutMs: int('FEED_TIMEOUT_MS', 20_000, 1_000, 120_000),
     feedConcurrency: int('FEED_CONCURRENCY', 8, 1, 32),
+    articleTimeoutMs: int('ARTICLE_TIMEOUT_MS', 25_000, 1_000, 120_000),
+    articleConcurrency: int('ARTICLE_CONCURRENCY', 4, 1, 16),
     maxItemAgeHours: int('MAX_ITEM_AGE_HOURS', 72, 1, 720),
+    maxBodyChars: int('MAX_BODY_CHARS', 14_000, 1_000, 60_000),
     userAgent: str(
       'USER_AGENT',
       'NewsFeedeer/0.9 (+https://github.com/im-udittt/NewsFeedeer) personal-feed-reader',
     ),
   },
 
+  filter: {
+    maxCandidatesPerRun: int('MAX_CANDIDATES_PER_RUN', 28, 1, 200),
+    minPrefilterScore: num('MIN_PREFILTER_SCORE', 3.0, 0, 100),
+    minSignificance: num('MIN_SIGNIFICANCE', 7.0, 0, 10),
+    maxMessagesPerRun: int('MAX_MESSAGES_PER_RUN', 4, 1, 50),
+    maxMessagesPerDay: int('MAX_MESSAGES_PER_DAY', 8, 1, 100),
+    minGroundingScore: num('MIN_GROUNDING_SCORE', 0.8, 0, 1),
+  },
+
+  schedule: {
+    cron: str('SCHEDULE_CRON', '0 */2 * * *'),
+    runOnStart: bool('RUN_ON_START', true),
+    quietHoursStart: int('QUIET_HOURS_START', 0, 0, 23),
+    quietHoursEnd: int('QUIET_HOURS_END', 7, 0, 23),
+    quietHoursEnabled: bool('QUIET_HOURS_ENABLED', true),
+  },
 } as const;
 
 export type Config = typeof config;
