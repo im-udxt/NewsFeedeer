@@ -57,6 +57,10 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
 
   const store = new Store();
   const ollama = new Ollama();
+  const persist = (params: Parameters<Store['recordItem']>[0]): void => {
+    if (options.dryRun) return;
+    store.recordItem(params);
+  };
 
   try {
     const feedResults = await fetchAllFeeds(FEEDS, store);
@@ -92,7 +96,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
       }
       log.info('seed run complete, backlog marked as seen without sending', { items: stats.itemsNew });
       stats.finishedAt = Date.now();
-      store.recordRun(startedAt, stats.finishedAt, stats);
+      if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
       return stats;
     }
 
@@ -104,7 +108,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
 
     const dropped = unseen.filter((item) => item.prefilterScore < config.filter.minPrefilterScore);
     for (const item of dropped) {
-      store.recordItem({
+      persist({
         dedupKey: item.dedupKey,
         canonicalUrl: item.canonicalUrl,
         title: item.title,
@@ -117,7 +121,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
     if (candidates.length === 0) {
       log.info('nothing cleared the prefilter', { seen: stats.itemsSeen, new: stats.itemsNew });
       stats.finishedAt = Date.now();
-      store.recordRun(startedAt, stats.finishedAt, stats);
+      if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
       return stats;
     }
 
@@ -152,7 +156,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
 
     if (substantive.length === 0) {
       stats.finishedAt = Date.now();
-      store.recordRun(startedAt, stats.finishedAt, stats);
+      if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
       return stats;
     }
 
@@ -165,7 +169,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
         passed.push(item);
         continue;
       }
-      store.recordItem({
+      persist({
         dedupKey: item.dedupKey,
         canonicalUrl: item.canonicalUrl,
         title: item.title,
@@ -193,7 +197,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
     if (allowance <= 0) {
       log.info('daily message cap reached, holding items for later', { sentToday, cap: config.filter.maxMessagesPerDay });
       stats.finishedAt = Date.now();
-      store.recordRun(startedAt, stats.finishedAt, stats);
+      if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
       return stats;
     }
 
@@ -208,7 +212,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
 
     for (const item of selected) {
       if (summarized.some((entry) => entry.dedupKey === item.dedupKey)) continue;
-      store.recordItem({
+      persist({
         dedupKey: item.dedupKey,
         canonicalUrl: item.canonicalUrl,
         title: item.title,
@@ -224,14 +228,14 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
     if (summarized.length === 0) {
       log.info('no grounded briefings produced this run');
       stats.finishedAt = Date.now();
-      store.recordRun(startedAt, stats.finishedAt, stats);
+      if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
       return stats;
     }
 
     await deliver(summarized, store, stats, options.dryRun);
 
     stats.finishedAt = Date.now();
-    store.recordRun(startedAt, stats.finishedAt, stats);
+    if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
     return stats;
   } catch (error) {
     const message = describeError(error);

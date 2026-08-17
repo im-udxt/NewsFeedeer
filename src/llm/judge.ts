@@ -33,15 +33,17 @@ const SYSTEM = `You are a ruthless editorial filter for a single reader: a worki
 function rubric(): string {
   return `Score significance 0-10 using this rubric:
 
-10  Field-shifting. A frontier model release, a fundamental architecture breakthrough, a platform-defining acquisition, or a vulnerability under mass active exploitation.
-8-9 Major. A significant model or chip launch with concrete capability numbers, an important research result with measured outcomes, a major open-source release, a landmark regulatory ruling.
-7   Notable. A real, substantive development a well-informed engineer would want to know this week.
-4-6 Routine industry news. Incremental updates, minor versions, ordinary funding rounds, company chatter.
-0-3 Noise. Marketing, listicles, deals, opinion, rumours, speculation, recycled coverage, engagement bait.
+10  Field-shifting. A frontier model release, a fundamental architecture breakthrough, or a vulnerability under mass active exploitation.
+8-9 Major. A significant model or chip launch with concrete capability numbers, an important research result with measured outcomes, a major open-source release, a landmark regulatory ruling, or one notable technology company acquiring another.
+7   Notable. A real, substantive development a well-informed engineer would want to know about this week. A new tool, model, protocol, dataset or product with something concrete behind it. A serious vulnerability. A meaningful platform or licensing change.
+4-6 Routine. Incremental version bumps, small feature additions, ordinary funding rounds, company chatter, benchmarks of things that already existed.
+0-3 Noise. Marketing, listicles, deals, engagement bait, celebrity or entertainment coverage, recycled explainers, pure opinion with no new facts.
 
-Set isNoise true for anything that is promotional, speculative, a listicle, a deal, a rumour, an opinion piece, or has no verifiable substance.
+Judging reported news:
+A story attributed to a named publication with concrete specifics, such as who, what and how much, is REPORTING, not rumour. Score it on the substance of what is reported. Words like "reportedly" or "according to sources" do not by themselves make something noise, and a confirmed or credibly reported acquisition between two known technology companies belongs at 7 or above.
+Treat as speculation only what has no named source and no specifics, such as "what we expect to see next year" or an unsourced claim about a future product.
 
-Be strict. Most items are 4-6. Reserve 7+ for things that genuinely earn an interruption.
+Use the whole scale. Do not default to 4. If something is genuinely substantive, say so with a 7 or higher, and if it is genuinely trivial, say so with a 2.
 A headline that merely mentions a big company is not automatically significant.
 If the text is too thin to judge, score it low.`;
 }
