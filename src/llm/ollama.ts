@@ -325,5 +325,64 @@ export function parseJsonStrict<T>(raw: string): T {
     }
   }
 
+  const repaired = repairTruncatedJson(text.slice(start));
+  if (repaired !== null) {
+    try {
+      return JSON.parse(repaired) as T;
+    } catch {
+      /* repair did not produce valid JSON */
+    }
+  }
+
   throw new OllamaError(`Unterminated JSON from model: ${raw.slice(0, 200)}`);
+}
+
+export function repairTruncatedJson(fragment: string): string | null {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let lastComplete = -1;
+
+  for (let index = 0; index < fragment.length; index += 1) {
+    const char = fragment[index];
+
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === '\\') {
+      if (inString) escaped = true;
+      continue;
+    }
+    if (char === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+
+    if (char === '{' || char === '[') stack.push(char);
+    else if (char === '}' || char === ']') stack.pop();
+
+    if (stack.length > 0 && (char === ',' || char === '}' || char === ']')) lastComplete = index;
+  }
+
+  if (stack.length === 0 && !inString) return null;
+
+  let body = fragment;
+
+  if (inString) {
+    if (escaped) body = body.slice(0, -1);
+    body += '"';
+  } else if (lastComplete >= 0) {
+    const tail = body.slice(lastComplete + 1).trim();
+    if (tail.length > 0 && !/^[}\]]/.test(tail)) body = body.slice(0, lastComplete + 1);
+  }
+
+  body = body.replace(/,\s*$/, '');
+
+  for (let index = stack.length - 1; index >= 0; index -= 1) {
+    body += stack[index] === '{' ? '}' : ']';
+  }
+
+  return body;
 }

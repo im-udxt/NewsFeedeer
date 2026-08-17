@@ -121,6 +121,7 @@ function tidyBriefing(raw: Briefing): Briefing {
 function isUsable(briefing: Briefing): boolean {
   if (briefing.headline.length < 15) return false;
   if (briefing.body.length < 80) return false;
+  if (!/[.!?]["')\]]?$/.test(briefing.body.trim())) return false;
   const words = briefing.body.split(/\s+/).length;
   return words >= 20;
 }
@@ -138,7 +139,7 @@ export async function summarizeItem(ollama: Ollama, item: JudgedItem): Promise<S
         prompt: buildPrompt(item, corrections),
         schema: BRIEFING_SCHEMA as unknown as Record<string, unknown>,
         temperature: 0,
-        maxTokens: 900,
+        maxTokens: 1400,
       });
       briefing = tidyBriefing(raw);
     } catch (error) {

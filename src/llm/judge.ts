@@ -22,7 +22,7 @@ const JUDGE_SCHEMA = {
         'noise',
       ],
     },
-    reason: { type: 'string' },
+    reason: { type: 'string', maxLength: 240 },
     isNoise: { type: 'boolean' },
   },
   required: ['significance', 'category', 'reason', 'isNoise'],
@@ -64,7 +64,7 @@ ARTICLE TEXT:
 ${excerpt}
 """
 
-Judge this item. Give a one-sentence reason grounded strictly in the text above.`;
+Judge this item. Give the reason as one short sentence of at most 200 characters, grounded strictly in the text above.`;
 
   const result = await ollama.generateJson<Judgement>({
     model: config.ollama.judgeModel,
@@ -72,7 +72,7 @@ Judge this item. Give a one-sentence reason grounded strictly in the text above.
     prompt,
     schema: JUDGE_SCHEMA as unknown as Record<string, unknown>,
     temperature: 0,
-    maxTokens: 400,
+    maxTokens: 900,
   });
 
   const significance = Number(result.significance);

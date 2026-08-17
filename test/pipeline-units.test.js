@@ -126,3 +126,37 @@ test('phone normalisation strips formatting and builds a chat id', () => {
   assert.equal(toChatId('919876543210'), '919876543210@c.us');
   assert.throws(() => normalisePhone('123', 'test'));
 });
+
+test('recovers a judgement truncated mid string', () => {
+  const truncated =
+    '{\n  "significance": 7,\n  "category": "security",\n  "reason": "Anthropic confirmed a major outage affecting Claude.ai, Claude Code, and Claude Cowork with specific start time (21:58 UTC), affected serv';
+  const parsed = parseJsonStrict(truncated);
+  assert.equal(parsed.significance, 7);
+  assert.equal(parsed.category, 'security');
+  assert.ok(parsed.reason.startsWith('Anthropic confirmed'));
+});
+
+test('recovers json truncated after a complete field', () => {
+  const parsed = parseJsonStrict('{"significance": 8, "category": "open-source", "reason": "done",');
+  assert.equal(parsed.significance, 8);
+  assert.equal(parsed.category, 'open-source');
+});
+
+test('recovers a truncated nested array', () => {
+  const parsed = parseJsonStrict('{"unsupportedClaims": ["first claim", "second cla');
+  assert.ok(Array.isArray(parsed.unsupportedClaims));
+  assert.equal(parsed.unsupportedClaims[0], 'first claim');
+});
+
+test('recovers when truncation lands on an escape character', () => {
+  const parsed = parseJsonStrict('{"reason": "he said \\"hi\\" and then' + '\\');
+  assert.ok(typeof parsed.reason === 'string');
+});
+
+test('does not corrupt already valid json', () => {
+  assert.deepEqual(parseJsonStrict('{"a": 1, "b": [2, 3]}'), { a: 1, b: [2, 3] });
+});
+
+test('still rejects output with no json at all', () => {
+  assert.throws(() => parseJsonStrict('the model refused to answer'));
+});
