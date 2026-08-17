@@ -131,8 +131,8 @@ All configuration is environment variables, validated at startup. See `.env.exam
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MIN_SIGNIFICANCE` | `7.0` | Bar for sending, out of 10. Raise it for less noise. |
-| `MAX_MESSAGES_PER_DAY` | `8` | Hard cap over a rolling 24 hours |
-| `MAX_MESSAGES_PER_RUN` | `4` | Hard cap per cycle |
+| `MAX_MESSAGES_PER_DAY` | `16` | Hard cap over a rolling 24 hours |
+| `MAX_MESSAGES_PER_RUN` | `5` | Hard cap per cycle |
 | `MIN_GROUNDING_SCORE` | `0.8` | Grounding bar below which a briefing is rewritten or dropped |
 | `SCHEDULE_CRON` | `0 */2 * * *` | Polling cadence |
 | `QUIET_HOURS_START` / `END` | `19` / `6` | Local hours during which briefings are queued instead of sent. Wraps over midnight. |
