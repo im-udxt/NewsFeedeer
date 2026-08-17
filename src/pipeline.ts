@@ -21,6 +21,11 @@ export interface RunOptions {
 
 const ROLLING_DAY_MS = 24 * 60 * 60 * 1000;
 
+function dailyRemaining(sentToday: number): number {
+  if (config.filter.maxMessagesPerDay === 0) return Number.MAX_SAFE_INTEGER;
+  return Math.max(0, config.filter.maxMessagesPerDay - sentToday);
+}
+
 export function inQuietHours(date = new Date()): boolean {
   if (!config.schedule.quietHoursEnabled) return false;
   const hour = Number(
@@ -210,11 +215,13 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
     log.info('significance gate', { judged: judged.length, passed: passed.length });
 
     const sentToday = store.countSentSince(Date.now() - ROLLING_DAY_MS);
-    const dailyRemaining = Math.max(0, config.filter.maxMessagesPerDay - sentToday);
-
     const allowance = quiet
       ? config.filter.maxMessagesPerRun
-      : Math.min(config.filter.maxMessagesPerRun, dailyRemaining, options.limit ?? Number.MAX_SAFE_INTEGER);
+      : Math.min(
+          config.filter.maxMessagesPerRun,
+          dailyRemaining(sentToday),
+          options.limit ?? Number.MAX_SAFE_INTEGER,
+        );
 
     if (allowance <= 0) {
       log.info('daily message cap reached, holding items for later', {
@@ -351,8 +358,7 @@ async function deliver(
   }
 
   const sentToday = store.countSentSince(Date.now() - ROLLING_DAY_MS);
-  const dailyRemaining = Math.max(0, config.filter.maxMessagesPerDay - sentToday);
-  const budget = Math.min(config.filter.queueFlushPerRun, dailyRemaining);
+  const budget = Math.min(config.filter.queueFlushPerRun, dailyRemaining(sentToday));
   const queueDepth = store.pendingCount();
 
   if (budget <= 0) {

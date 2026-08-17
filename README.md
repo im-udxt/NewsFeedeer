@@ -34,11 +34,11 @@ If a briefing fails, it is rewritten once with the specific failures fed back. I
 
 - A heuristic score threshold before any model runs.
 - A significance rubric where 7 out of 10 is the bar and most things score 4 to 6.
-- A hard cap of 4 messages per run and 8 per rolling 24 hours.
+- Per run pacing rather than a daily cap. Anything above the per run limit waits in the queue and goes out on the next cycle, so volume is smoothed but nothing is blocked.
 - Quiet hours, 19:00 to 06:00 by default. Nothing arrives overnight, but nothing is lost either. See below.
 - On a fresh install the first run marks the existing backlog as seen instead of sending three days of history at you.
 
-Items above the cap are not discarded. They stay unseen and compete again on the next run.
+Items above the per run limit are never discarded. They stay queued or unseen and go out on a later cycle. The significance bar is what controls volume, not a counter.
 
 ## Quiet hours without missing anything
 
@@ -131,8 +131,8 @@ All configuration is environment variables, validated at startup. See `.env.exam
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MIN_SIGNIFICANCE` | `7.0` | Bar for sending, out of 10. Raise it for less noise. |
-| `MAX_MESSAGES_PER_DAY` | `16` | Hard cap over a rolling 24 hours |
-| `MAX_MESSAGES_PER_RUN` | `5` | Hard cap per cycle |
+| `MAX_MESSAGES_PER_DAY` | `0` | Rolling 24 hour cap. `0` means unlimited, which is the default. |
+| `MAX_MESSAGES_PER_RUN` | `6` | How many new briefings one cycle will write. The rest queue for the next cycle. |
 | `MIN_GROUNDING_SCORE` | `0.8` | Grounding bar below which a briefing is rewritten or dropped |
 | `SCHEDULE_CRON` | `0 */2 * * *` | Polling cadence |
 | `QUIET_HOURS_START` / `END` | `19` / `6` | Local hours during which briefings are queued instead of sent. Wraps over midnight. |

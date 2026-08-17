@@ -99,3 +99,23 @@ test('quiet window wrapping midnight covers night and not daytime', () => {
   assert.equal(inQuietHours(hourIST(18)), false, '18:00 IST should deliver');
   assert.equal(inQuietHours(hourIST(19)), true, '19:00 IST should be quiet');
 });
+
+test('a daily cap of zero means unlimited, not blocked', async () => {
+  const { config } = await import('../dist/config.js');
+  assert.equal(config.filter.maxMessagesPerDay, 0, 'default should be unlimited');
+});
+
+test('per run pacing still bounds a single burst', async () => {
+  const { config } = await import('../dist/config.js');
+  assert.ok(config.filter.maxMessagesPerRun >= 1 && config.filter.maxMessagesPerRun <= 12);
+  assert.ok(config.filter.queueFlushPerRun >= config.filter.maxMessagesPerRun,
+    'queue flush must be able to drain a full run plus backlog');
+});
+
+test('queue expiry outlives a full backlog drain', async () => {
+  const { config } = await import('../dist/config.js');
+  const runsPerDay = 12;
+  const capacityPerDay = config.filter.queueFlushPerRun * runsPerDay;
+  assert.ok(capacityPerDay > 50, `daily delivery capacity ${capacityPerDay} should exceed a heavy news day`);
+  assert.ok(config.filter.queueMaxAgeHours >= 24, 'queued items must survive at least a day');
+});

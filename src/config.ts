@@ -141,11 +141,11 @@ export const config = {
     maxPerSourcePerRun: int('MAX_PER_SOURCE_PER_RUN', 3, 1, 50),
     minPrefilterScore: num('MIN_PREFILTER_SCORE', 2.0, 0, 100),
     minSignificance: num('MIN_SIGNIFICANCE', 7.0, 0, 10),
-    maxMessagesPerRun: int('MAX_MESSAGES_PER_RUN', 5, 1, 50),
-    maxMessagesPerDay: int('MAX_MESSAGES_PER_DAY', 16, 1, 100),
+    maxMessagesPerRun: int('MAX_MESSAGES_PER_RUN', 6, 1, 50),
+    maxMessagesPerDay: int('MAX_MESSAGES_PER_DAY', 0, 0, 500),
     minGroundingScore: num('MIN_GROUNDING_SCORE', 0.8, 0, 1),
-    queueMaxAgeHours: int('QUEUE_MAX_AGE_HOURS', 36, 1, 336),
-    queueFlushPerRun: int('QUEUE_FLUSH_PER_RUN', 6, 1, 50),
+    queueMaxAgeHours: int('QUEUE_MAX_AGE_HOURS', 48, 1, 336),
+    queueFlushPerRun: int('QUEUE_FLUSH_PER_RUN', 8, 1, 50),
   },
 
   schedule: {
