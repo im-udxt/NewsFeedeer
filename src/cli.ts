@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from './config.js';
 import { log, describeError } from './logger.js';
-import { runPipeline } from './pipeline.js';
+import { runPipeline, inQuietHours } from './pipeline.js';
 import { Store } from './store.js';
 import { Ollama } from './llm/ollama.js';
 import { OpenWaClient } from './deliver/openwa.js';
@@ -18,7 +18,7 @@ Commands:
   seed                          Mark the current backlog as seen without sending anything
   doctor                        Check configuration, Ollama, models and the OpenWA gateway
   login                         Create the OpenWA session and print the QR code to scan
-  status                        Show session state, database totals and recent sends
+  status                        Show session state, the queue, totals and recent sends
   test-message [text]           Send one test message to the configured recipient
   help                          Show this message
 `);
@@ -153,6 +153,18 @@ async function status(): Promise<number> {
   const store = new Store();
   const totals = store.totals();
   process.stdout.write(`database: items=${totals.items} sent=${totals.sent} runs=${totals.runs}\n`);
+  process.stdout.write(
+    `quiet hours: ${config.schedule.quietHoursStart}:00-${config.schedule.quietHoursEnd}:00 ${config.timezone}` +
+      ` (${inQuietHours() ? 'holding now' : 'delivering now'})\n`,
+  );
+
+  const queued = store.takePending(20);
+  process.stdout.write(`queued: ${queued.length}\n`);
+  for (const entry of queued) {
+    const heldMinutes = entry.queuedAt ? Math.round((Date.now() - entry.queuedAt) / 60_000) : 0;
+    process.stdout.write(`  [sig ${entry.significance}] held ${heldMinutes}m  ${entry.headline.slice(0, 68)}\n`);
+  }
+
   const recent = store.recentSent(10);
   if (recent.length > 0) {
     process.stdout.write('\nrecent sends:\n');

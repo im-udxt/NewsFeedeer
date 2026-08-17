@@ -1,7 +1,7 @@
 import { Cron } from 'croner';
 import { config } from './config.js';
 import { log, describeError } from './logger.js';
-import { inQuietHours, runPipeline } from './pipeline.js';
+import { runPipeline } from './pipeline.js';
 import { Store } from './store.js';
 
 let running = false;
@@ -14,14 +14,6 @@ async function tick(reason: string): Promise<void> {
   if (running) {
     pending = true;
     log.warn('previous run still in progress, coalescing this trigger', { reason });
-    return;
-  }
-
-  if (inQuietHours()) {
-    log.info('inside quiet hours, skipping run', {
-      window: `${config.schedule.quietHoursStart}:00-${config.schedule.quietHoursEnd}:00`,
-      timezone: config.timezone,
-    });
     return;
   }
 

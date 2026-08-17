@@ -35,10 +35,21 @@ If a briefing fails, it is rewritten once with the specific failures fed back. I
 - A heuristic score threshold before any model runs.
 - A significance rubric where 7 out of 10 is the bar and most things score 4 to 6.
 - A hard cap of 4 messages per run and 8 per rolling 24 hours.
-- Quiet hours, 19:00 to 06:00 by default, so nothing arrives overnight.
+- Quiet hours, 19:00 to 06:00 by default. Nothing arrives overnight, but nothing is lost either. See below.
 - On a fresh install the first run marks the existing backlog as seen instead of sending three days of history at you.
 
 Items above the cap are not discarded. They stay unseen and compete again on the next run.
+
+## Quiet hours without missing anything
+
+During quiet hours the engine still polls, judges and writes. It just does not send. Finished briefings go into a queue, and the first run after the window opens delivers them oldest and most significant first, up to `QUEUE_FLUSH_PER_RUN`, with the remainder following on later runs.
+
+Two details make this work rather than simply postponing the problem:
+
+- Relative times are rendered at send time, not write time, so something written at 23:00 and delivered at 06:00 says seven hours ago rather than one minute ago.
+- Queued briefings expire after `QUEUE_MAX_AGE_HOURS`, so a long outage or an unusually busy night cannot flood you with stale news the next morning.
+
+`npm run status` shows the queue, how long each item has been held, and whether the engine is currently holding or delivering.
 
 ## Requirements
 
@@ -124,7 +135,9 @@ All configuration is environment variables, validated at startup. See `.env.exam
 | `MAX_MESSAGES_PER_RUN` | `4` | Hard cap per cycle |
 | `MIN_GROUNDING_SCORE` | `0.8` | Grounding bar below which a briefing is rewritten or dropped |
 | `SCHEDULE_CRON` | `0 */2 * * *` | Polling cadence |
-| `QUIET_HOURS_START` / `END` | `19` / `6` | Local hours during which nothing is sent. Wraps over midnight. |
+| `QUIET_HOURS_START` / `END` | `19` / `6` | Local hours during which briefings are queued instead of sent. Wraps over midnight. |
+| `QUEUE_FLUSH_PER_RUN` | `6` | How many held briefings to release per run once the window opens |
+| `QUEUE_MAX_AGE_HOURS` | `36` | Queued briefings older than this are dropped rather than delivered late |
 | `OLLAMA_WRITER_MODEL` | `qwen3:8b` | The model that writes briefings |
 | `OLLAMA_JUDGE_MODEL` | `qwen3:4b` | The cheaper model that scores significance |
 

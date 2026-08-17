@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { config } from './config.js';
 import { log } from './logger.js';
 
-export type ItemStatus = 'seen' | 'filtered' | 'judged_out' | 'ungrounded' | 'sent' | 'capped';
+export type ItemStatus = 'seen' | 'filtered' | 'judged_out' | 'ungrounded' | 'queued' | 'sent' | 'capped';
 
 export interface FeedState {
   etag: string | null;
@@ -16,6 +16,19 @@ export interface SentRecord {
   dedupKey: string;
   headline: string;
   sentAt: number;
+}
+
+export interface PendingRecord {
+  dedupKey: string;
+  headline: string;
+  body: string;
+  whyItMatters: string;
+  sourceName: string;
+  corroboration: number;
+  significance: number;
+  grounding: number;
+  publishedAt: number;
+  queuedAt?: number;
 }
 
 export class Store {
@@ -69,6 +82,20 @@ export class Store {
         finished_at INTEGER NOT NULL,
         stats       TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS pending (
+        dedup_key      TEXT PRIMARY KEY,
+        headline       TEXT NOT NULL,
+        body           TEXT NOT NULL,
+        why_it_matters TEXT NOT NULL,
+        source_name    TEXT NOT NULL,
+        corroboration  INTEGER NOT NULL DEFAULT 1,
+        significance   REAL NOT NULL,
+        grounding      REAL NOT NULL,
+        published_at   INTEGER NOT NULL,
+        queued_at      INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pending_order ON pending(significance DESC, published_at DESC);
     `);
   }
 
@@ -175,6 +202,69 @@ export class Store {
            consecutive_failures = excluded.consecutive_failures`,
       )
       .run(sourceId, state.etag, state.lastModified, Date.now(), state.consecutiveFailures);
+  }
+
+  enqueue(entry: PendingRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO pending (dedup_key, headline, body, why_it_matters, source_name, corroboration,
+                              significance, grounding, published_at, queued_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(dedup_key) DO NOTHING`,
+      )
+      .run(
+        entry.dedupKey,
+        entry.headline,
+        entry.body,
+        entry.whyItMatters,
+        entry.sourceName,
+        entry.corroboration,
+        entry.significance,
+        entry.grounding,
+        entry.publishedAt,
+        Date.now(),
+      );
+  }
+
+  pendingCount(): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS n FROM pending').get() as { n: number } | undefined;
+    return row?.n ?? 0;
+  }
+
+  takePending(limit: number): PendingRecord[] {
+    if (limit <= 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT dedup_key, headline, body, why_it_matters, source_name, corroboration,
+                significance, grounding, published_at, queued_at
+         FROM pending
+         ORDER BY significance DESC, published_at DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, string | number>>;
+
+    return rows.map((row) => ({
+      dedupKey: String(row['dedup_key']),
+      headline: String(row['headline']),
+      body: String(row['body']),
+      whyItMatters: String(row['why_it_matters']),
+      sourceName: String(row['source_name']),
+      corroboration: Number(row['corroboration']),
+      significance: Number(row['significance']),
+      grounding: Number(row['grounding']),
+      publishedAt: Number(row['published_at']),
+      queuedAt: Number(row['queued_at']),
+    }));
+  }
+
+  removePending(dedupKey: string): void {
+    this.db.prepare('DELETE FROM pending WHERE dedup_key = ?').run(dedupKey);
+  }
+
+  prunePending(maxAgeHours: number): number {
+    const cutoff = Date.now() - maxAgeHours * 3_600_000;
+    const result = this.db.prepare('DELETE FROM pending WHERE published_at < ?').run(cutoff);
+    return Number(result.changes ?? 0);
   }
 
   recordRun(startedAt: number, finishedAt: number, stats: unknown): void {

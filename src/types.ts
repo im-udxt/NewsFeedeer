@@ -83,6 +83,7 @@ export interface RunStats {
   itemsPassed: number;
   itemsSummarized: number;
   itemsRejectedUngrounded: number;
+  itemsQueued: number;
   itemsSent: number;
   errors: string[];
 }

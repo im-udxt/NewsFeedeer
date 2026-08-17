@@ -1,7 +1,7 @@
 import type { ExtractedItem, JudgedItem, RunStats, SummarizedItem } from './types.js';
 import { config } from './config.js';
 import { log, describeError } from './logger.js';
-import { Store } from './store.js';
+import { Store, type PendingRecord } from './store.js';
 import { FEEDS } from './ingest/feeds.js';
 import { fetchAllFeeds } from './ingest/rss.js';
 import { extractMany } from './ingest/extract.js';
@@ -51,6 +51,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
     itemsPassed: 0,
     itemsSummarized: 0,
     itemsRejectedUngrounded: 0,
+    itemsQueued: 0,
     itemsSent: 0,
     errors: [],
   };
@@ -61,6 +62,8 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
     if (options.dryRun) return;
     store.recordItem(params);
   };
+
+  const quiet = inQuietHours();
 
   try {
     const feedResults = await fetchAllFeeds(FEEDS, store);
@@ -120,6 +123,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
 
     if (candidates.length === 0) {
       log.info('nothing cleared the prefilter', { seen: stats.itemsSeen, new: stats.itemsNew });
+      await deliver([], store, stats, options.dryRun, quiet);
       stats.finishedAt = Date.now();
       if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
       return stats;
@@ -155,6 +159,8 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
     });
 
     if (substantive.length === 0) {
+      await ollama.shutdown();
+      await deliver([], store, stats, options.dryRun, quiet);
       stats.finishedAt = Date.now();
       if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
       return stats;
@@ -192,10 +198,17 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
 
     const sentToday = store.countSentSince(Date.now() - ROLLING_DAY_MS);
     const dailyRemaining = Math.max(0, config.filter.maxMessagesPerDay - sentToday);
-    const allowance = Math.min(config.filter.maxMessagesPerRun, dailyRemaining, options.limit ?? Number.MAX_SAFE_INTEGER);
+
+    const allowance = quiet
+      ? config.filter.maxMessagesPerRun
+      : Math.min(config.filter.maxMessagesPerRun, dailyRemaining, options.limit ?? Number.MAX_SAFE_INTEGER);
 
     if (allowance <= 0) {
-      log.info('daily message cap reached, holding items for later', { sentToday, cap: config.filter.maxMessagesPerDay });
+      log.info('daily message cap reached, holding items for later', {
+        sentToday,
+        cap: config.filter.maxMessagesPerDay,
+        queueDepth: store.pendingCount(),
+      });
       stats.finishedAt = Date.now();
       if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
       return stats;
@@ -225,14 +238,7 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
 
     await ollama.shutdown();
 
-    if (summarized.length === 0) {
-      log.info('no grounded briefings produced this run');
-      stats.finishedAt = Date.now();
-      if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
-      return stats;
-    }
-
-    await deliver(summarized, store, stats, options.dryRun);
+    await deliver(summarized, store, stats, options.dryRun, quiet);
 
     stats.finishedAt = Date.now();
     if (!options.dryRun) store.recordRun(startedAt, stats.finishedAt, stats);
@@ -259,19 +265,99 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
   }
 }
 
+function toPending(item: SummarizedItem): PendingRecord {
+  return {
+    dedupKey: item.dedupKey,
+    headline: item.briefing.headline,
+    body: item.briefing.body,
+    whyItMatters: item.briefing.whyItMatters,
+    sourceName: item.sourceName,
+    corroboration: item.corroboration,
+    significance: item.judgement.significance,
+    grounding: item.groundingScore,
+    publishedAt: item.publishedAt,
+  };
+}
+
+function renderPending(entry: PendingRecord): string {
+  return formatBriefing({
+    sourceName: entry.sourceName,
+    publishedAt: entry.publishedAt,
+    corroboration: entry.corroboration,
+    briefing: {
+      headline: entry.headline,
+      body: entry.body,
+      whyItMatters: entry.whyItMatters,
+    },
+  } as unknown as SummarizedItem);
+}
+
 async function deliver(
   items: SummarizedItem[],
   store: Store,
   stats: RunStats,
   dryRun: boolean,
+  quiet: boolean,
 ): Promise<void> {
   if (dryRun) {
     for (const item of items) {
       process.stdout.write(`\n${'-'.repeat(60)}\n${formatBriefing(item)}\n`);
     }
     process.stdout.write(`\n${'-'.repeat(60)}\n`);
-    log.info('dry run, nothing sent', { messages: items.length });
+    log.info('dry run, nothing sent', { messages: items.length, alreadyQueued: store.pendingCount() });
     return;
+  }
+
+  for (const item of items) {
+    store.enqueue(toPending(item));
+    store.recordItem({
+      dedupKey: item.dedupKey,
+      canonicalUrl: item.canonicalUrl,
+      title: item.title,
+      sourceId: item.sourceId,
+      publishedAt: item.publishedAt,
+      status: 'queued',
+      significance: item.judgement.significance,
+    });
+    stats.itemsQueued += 1;
+  }
+
+  if (quiet) {
+    if (items.length > 0) {
+      log.info('quiet hours, holding briefings until the window opens', {
+        queuedNow: items.length,
+        queueDepth: store.pendingCount(),
+      });
+    }
+    return;
+  }
+
+  const expired = store.prunePending(config.filter.queueMaxAgeHours);
+  if (expired > 0) {
+    log.info('dropped stale queued briefings', { expired, maxAgeHours: config.filter.queueMaxAgeHours });
+  }
+
+  const sentToday = store.countSentSince(Date.now() - ROLLING_DAY_MS);
+  const dailyRemaining = Math.max(0, config.filter.maxMessagesPerDay - sentToday);
+  const budget = Math.min(config.filter.queueFlushPerRun, dailyRemaining);
+  const queueDepth = store.pendingCount();
+
+  if (budget <= 0) {
+    log.info('daily cap reached, queue held for later', { queueDepth, sentToday });
+    return;
+  }
+
+  const batch = store.takePending(budget);
+  if (batch.length === 0) {
+    log.info('nothing to send this run');
+    return;
+  }
+
+  if (queueDepth > batch.length) {
+    log.info('sending part of the queue, the rest follows next run', {
+      sending: batch.length,
+      queueDepth,
+    });
   }
 
   const client = new OpenWaClient();
@@ -282,34 +368,29 @@ async function deliver(
     );
   }
 
-  for (const [index, item] of items.entries()) {
-    const text = formatBriefing(item);
+  for (const [index, entry] of batch.entries()) {
     try {
-      const result = await client.sendText(text);
-      store.recordSent(item.dedupKey, item.briefing.headline, result.messageId);
-      store.recordItem({
-        dedupKey: item.dedupKey,
-        canonicalUrl: item.canonicalUrl,
-        title: item.title,
-        sourceId: item.sourceId,
-        publishedAt: item.publishedAt,
-        status: 'sent',
-        significance: item.judgement.significance,
-      });
+      const result = await client.sendText(renderPending(entry));
+      store.recordSent(entry.dedupKey, entry.headline, result.messageId);
+      store.removePending(entry.dedupKey);
       stats.itemsSent += 1;
       log.info('sent briefing', {
         messageId: result.messageId,
-        significance: item.judgement.significance,
-        grounding: item.groundingScore,
-        headline: item.briefing.headline.slice(0, 70),
+        significance: entry.significance,
+        grounding: entry.grounding,
+        heldFor: entry.queuedAt ? `${Math.round((Date.now() - entry.queuedAt) / 60_000)}m` : 'new',
+        headline: entry.headline.slice(0, 70),
       });
     } catch (error) {
       const message = describeError(error);
       stats.errors.push(`send failed: ${message}`);
-      log.error('failed to send briefing', { error: message, headline: item.briefing.headline.slice(0, 60) });
+      log.error('failed to send briefing, leaving it queued', {
+        error: message,
+        headline: entry.headline.slice(0, 60),
+      });
     }
 
-    if (index < items.length - 1 && config.whatsapp.gapBetweenMessagesMs > 0) {
+    if (index < batch.length - 1 && config.whatsapp.gapBetweenMessagesMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, config.whatsapp.gapBetweenMessagesMs));
     }
   }

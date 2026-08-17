@@ -143,6 +143,8 @@ export const config = {
     maxMessagesPerRun: int('MAX_MESSAGES_PER_RUN', 4, 1, 50),
     maxMessagesPerDay: int('MAX_MESSAGES_PER_DAY', 8, 1, 100),
     minGroundingScore: num('MIN_GROUNDING_SCORE', 0.8, 0, 1),
+    queueMaxAgeHours: int('QUEUE_MAX_AGE_HOURS', 36, 1, 336),
+    queueFlushPerRun: int('QUEUE_FLUSH_PER_RUN', 6, 1, 50),
   },
 
   schedule: {
