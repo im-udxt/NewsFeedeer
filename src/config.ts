@@ -137,7 +137,8 @@ export const config = {
   },
 
   filter: {
-    maxCandidatesPerRun: int('MAX_CANDIDATES_PER_RUN', 28, 1, 200),
+    maxCandidatesPerRun: int('MAX_CANDIDATES_PER_RUN', 20, 1, 200),
+    maxPerSourcePerRun: int('MAX_PER_SOURCE_PER_RUN', 3, 1, 50),
     minPrefilterScore: num('MIN_PREFILTER_SCORE', 2.0, 0, 100),
     minSignificance: num('MIN_SIGNIFICANCE', 7.0, 0, 10),
     maxMessagesPerRun: int('MAX_MESSAGES_PER_RUN', 4, 1, 50),

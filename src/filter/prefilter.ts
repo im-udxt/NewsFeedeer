@@ -115,3 +115,31 @@ export function prefilter(items: RawItem[], minScore: number, limit: number): Sc
     .sort((a, b) => b.prefilterScore - a.prefilterScore)
     .slice(0, limit);
 }
+
+export function diversify<T extends { sourceId: string; sourceGroup?: string }>(
+  ranked: T[],
+  maxPerSource: number,
+  limit: number,
+): T[] {
+  const taken = new Map<string, number>();
+  const picked: T[] = [];
+
+  for (const item of ranked) {
+    if (picked.length >= limit) break;
+    const key = item.sourceGroup ?? item.sourceId;
+    const used = taken.get(key) ?? 0;
+    if (used >= maxPerSource) continue;
+    taken.set(key, used + 1);
+    picked.push(item);
+  }
+
+  if (picked.length < limit) {
+    for (const item of ranked) {
+      if (picked.length >= limit) break;
+      if (picked.includes(item)) continue;
+      picked.push(item);
+    }
+  }
+
+  return picked;
+}

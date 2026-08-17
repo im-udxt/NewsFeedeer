@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scoreItem } from '../dist/filter/prefilter.js';
+import { scoreItem, diversify } from '../dist/filter/prefilter.js';
 import { clusterItems } from '../dist/filter/cluster.js';
 
 function item(overrides = {}) {
@@ -97,4 +97,47 @@ test('clustering treats identical urls as one story', () => {
 
 test('clustering handles an empty input', () => {
   assert.deepEqual(clusterItems([]), []);
+});
+
+test('diversify caps how many candidates one source can take', () => {
+  const ranked = [
+    ...Array.from({ length: 10 }, (_, i) => ({ sourceId: 'arxiv-ai', sourceGroup: 'arxiv', n: i })),
+    { sourceId: 'theverge', sourceGroup: 'theverge', n: 100 },
+    { sourceId: 'nvidia-blog', sourceGroup: 'nvidia-blog', n: 101 },
+  ];
+  const picked = diversify(ranked, 3, 5);
+  const fromArxiv = picked.filter((p) => p.sourceGroup === 'arxiv').length;
+  assert.equal(fromArxiv, 3, 'arxiv should be capped at 3');
+  assert.ok(picked.some((p) => p.sourceId === 'theverge'), 'mainstream source must get a slot');
+  assert.ok(picked.some((p) => p.sourceId === 'nvidia-blog'), 'vendor source must get a slot');
+});
+
+test('diversify treats the arxiv feeds as one group', () => {
+  const ranked = [
+    { sourceId: 'arxiv-ai', sourceGroup: 'arxiv' },
+    { sourceId: 'arxiv-lg', sourceGroup: 'arxiv' },
+    { sourceId: 'arxiv-cl', sourceGroup: 'arxiv' },
+    { sourceId: 'arxiv-ai', sourceGroup: 'arxiv' },
+    { sourceId: 'krebs', sourceGroup: 'krebs' },
+  ];
+  const picked = diversify(ranked, 3, 10);
+  assert.equal(picked.filter((p) => p.sourceGroup === 'arxiv').length, 4, 'fallback fills remaining slots');
+  const capped = diversify(ranked, 3, 4);
+  assert.equal(capped.filter((p) => p.sourceGroup === 'arxiv').length, 3);
+});
+
+test('diversify still fills the quota when few sources have news', () => {
+  const ranked = Array.from({ length: 8 }, (_, i) => ({ sourceId: 'infoq', sourceGroup: 'infoq', n: i }));
+  const picked = diversify(ranked, 3, 6);
+  assert.equal(picked.length, 6, 'should not under-fill just because one source dominates');
+});
+
+test('diversify preserves ranking order within the cap', () => {
+  const ranked = [
+    { sourceId: 'a', sourceGroup: 'a', n: 1 },
+    { sourceId: 'b', sourceGroup: 'b', n: 2 },
+    { sourceId: 'a', sourceGroup: 'a', n: 3 },
+  ];
+  const picked = diversify(ranked, 5, 3);
+  assert.deepEqual(picked.map((p) => p.n), [1, 2, 3]);
 });

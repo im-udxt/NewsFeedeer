@@ -43,7 +43,10 @@ Judging reported news:
 A story attributed to a named publication with concrete specifics, such as who, what and how much, is REPORTING, not rumour. Score it on the substance of what is reported. Words like "reportedly" or "according to sources" do not by themselves make something noise, and a confirmed or credibly reported acquisition between two known technology companies belongs at 7 or above.
 Treat as speculation only what has no named source and no specifics, such as "what we expect to see next year" or an unsourced claim about a future product.
 
-Use the whole scale. Do not default to 4. If something is genuinely substantive, say so with a 7 or higher, and if it is genuinely trivial, say so with a 2.
+Judging academic papers and preprints:
+Most preprints are narrow contributions to a subfield and belong at 5 or 6, however competent they are. Score a paper 7 or above only if a working engineer outside that subfield would act on it, for example a released model or dataset people can use, a result that overturns common practice, a security finding with real deployed impact, or a large measured gain on a benchmark that people actually care about. A new evaluation of a narrow capability, an incremental method with a small improvement, or a study of one language or one niche setting is a 5.
+
+Use the whole scale. Do not default to 4, and do not default to 7 either. Most items land between 4 and 6, and 7 or above should mean you would genuinely interrupt someone's morning with it.
 A headline that merely mentions a big company is not automatically significant.
 If the text is too thin to judge, score it low.`;
 }

@@ -12,6 +12,7 @@ export type Topic =
 
 export interface FeedSource {
   id: string;
+  group?: string;
   name: string;
   url: string;
   weight: number;
@@ -21,6 +22,7 @@ export interface FeedSource {
 
 export interface RawItem {
   sourceId: string;
+  sourceGroup: string;
   sourceName: string;
   sourceWeight: number;
   sourceKind: FeedSource['kind'];

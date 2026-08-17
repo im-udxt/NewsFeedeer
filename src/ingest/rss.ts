@@ -141,6 +141,7 @@ export function parseFeed(xml: string, source: FeedSource): RawItem[] {
 
     items.push({
       sourceId: source.id,
+      sourceGroup: source.group ?? source.id,
       sourceName: source.name,
       sourceWeight: source.weight,
       sourceKind: source.kind,

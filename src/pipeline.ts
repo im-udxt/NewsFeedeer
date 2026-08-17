@@ -5,7 +5,7 @@ import { Store, type PendingRecord } from './store.js';
 import { FEEDS } from './ingest/feeds.js';
 import { fetchAllFeeds } from './ingest/rss.js';
 import { extractMany } from './ingest/extract.js';
-import { scoreItem } from './filter/prefilter.js';
+import { scoreItem, diversify } from './filter/prefilter.js';
 import { clusterItems } from './filter/cluster.js';
 import { Ollama } from './llm/ollama.js';
 import { judgeAll, passesGate } from './llm/judge.js';
@@ -103,11 +103,26 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
       return stats;
     }
 
-    const candidates = unseen
+    const ranked = unseen
       .filter((item) => item.prefilterScore >= config.filter.minPrefilterScore)
-      .sort((a, b) => b.prefilterScore - a.prefilterScore)
-      .slice(0, config.filter.maxCandidatesPerRun);
+      .sort((a, b) => b.prefilterScore - a.prefilterScore);
+
+    const clusters = clusterItems(ranked);
+    const candidates = diversify(
+      clusters.map((cluster) => cluster.lead),
+      config.filter.maxPerSourcePerRun,
+      config.filter.maxCandidatesPerRun,
+    );
     stats.itemsPrefiltered = candidates.length;
+
+    const sourceSpread = new Map<string, number>();
+    for (const item of candidates) sourceSpread.set(item.sourceId, (sourceSpread.get(item.sourceId) ?? 0) + 1);
+    log.info('candidate mix', {
+      eligible: ranked.length,
+      selected: candidates.length,
+      sources: sourceSpread.size,
+      top: [...sourceSpread.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([id, n]) => `${id}:${n}`).join(' '),
+    });
 
     const dropped = unseen.filter((item) => item.prefilterScore < config.filter.minPrefilterScore);
     for (const item of dropped) {
@@ -129,14 +144,12 @@ export async function runPipeline(options: RunOptions): Promise<RunStats> {
       return stats;
     }
 
-    const clusters = clusterItems(candidates);
-    log.info('clustered candidates', { candidates: candidates.length, clusters: clusters.length });
+    log.info('clustered candidates', { eligible: ranked.length, clusters: clusters.length, selected: candidates.length });
 
-    const leads = clusters.slice(0, config.filter.maxCandidatesPerRun);
     const extracted: ExtractedItem[] = [];
 
     await extractMany(
-      leads.map((cluster) => cluster.lead),
+      candidates,
       (item, result) => {
         const cluster = clusters.find((entry) => entry.lead.dedupKey === item.dedupKey);
         extracted.push({
